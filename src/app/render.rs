@@ -24,11 +24,12 @@ const ASCII_LOGO: &[&str] = &[
     " ░██    ░██   ░██░██   ░██    ░██",
     "  ░████████    ░██      ░████████",
     "        ░██                      ",
+    "        ░██                      ",
 ];
 /// Display width of each line in `ASCII_LOGO` (all lines are equal width).
 const ASCII_LOGO_WIDTH: u16 = 33;
 /// Number of lines in `ASCII_LOGO`.
-const ASCII_LOGO_HEIGHT: u16 = 7;
+const ASCII_LOGO_HEIGHT: u16 = 8;
 
 /// Maximum display width for a tip line (logo width + padding on each side).
 const TIP_MAX_WIDTH: u16 = 47;
@@ -9381,6 +9382,7 @@ mod tests {
             " ░██    ░██  ░██  ░██  ░██    ░██",
             " ░██    ░██   ░██░██   ░██    ░██",
             "  ░████████    ░██      ░████████",
+            "        ░██                      ",
             "        ░██                      ",
         ];
         assert_eq!(ASCII_LOGO, expected);
