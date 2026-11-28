@@ -1,10 +1,11 @@
-# dux Configuration
+# yvo Configuration
 
 [Back to README](../README.md)
 
 ## Table Of Contents
 
 - [Configuration File](#configuration-file)
+- [Upgrading From dux](#upgrading-from-dux)
 - [Agent Control](#agent-control)
 - [Orchestration](#orchestration)
 - [Themes](#themes)
@@ -12,23 +13,38 @@
 
 ## Configuration File
 
-The config file at `~/.config/dux/config.toml` (Linux) or `~/.dux/config.toml` (macOS) is exhaustively commented. Every setting is explained inline, so you should never need to leave the file to understand an option. Every keybinding is rebindable. Every pane width, scrollback limit, default provider, and startup agent reopening behavior is configurable.
+The config file at `~/.config/yvo/config.toml` (Linux) or `~/.yvo/config.toml` (macOS) is exhaustively commented. Every setting is explained inline, so you should never need to leave the file to understand an option. Every keybinding is rebindable. Every pane width, scrollback limit, default provider, and startup agent reopening behavior is configurable.
 
 ```bash
-dux config path          # Print the config file path
-dux config diff          # Show what you've changed from defaults
-dux config diff --raw    # Unified diff against the default config
-dux config reset         # Remove config and logs (keeps agents)
-dux config reset --all   # Full factory reset
-dux config regenerate    # Preview a fresh default config
+yvo config path          # Print the config file path
+yvo config diff          # Show what you've changed from defaults
+yvo config diff --raw    # Unified diff against the default config
+yvo config reset         # Remove config and logs (keeps agents)
+yvo config reset --all   # Full factory reset
+yvo config regenerate    # Preview a fresh default config
+yvo config migrate       # Preview moving legacy dux data into yvo
+yvo config migrate --yes # Apply the move and rewrite stored paths
 ```
 
-Override the config directory with the `DUX_HOME` environment variable.
+Override the config directory with the `YVO_HOME` environment variable.
+
+### Upgrading From dux
+
+If you used this project before the rename, the old state lives at `~/.config/dux/config.toml` (Linux) or `~/.dux/config.toml` (macOS). Close all dux agents, run the command from outside the old directory, and review the plan before applying it:
+
+```bash
+yvo config migrate
+yvo config migrate --yes
+```
+
+The migration moves the whole state directory, renames the runtime files, rewrites stored worktree and project paths, updates `[ui].theme` and `[logging].path`, and repairs git worktrees. Custom themes that define `dux.*` tokens need those tokens renamed to `yvo.*`. Re-copy the renamed skills afterward and replace `DUX_*` environment variables with `YVO_*` in your own scripts.
+
+For the complete upgrade flow, including updating the checkout, installing `yvo`, and removing the old binary, see [Upgrading From dux](../README.md#upgrading-from-dux) in the README.
 
 ## Agent Control
 
-dux exposes a user-only Unix socket at `<config_dir>/dux.sock` so agents running
-inside dux can request related worktrees through `dux agent split-out`.
+yvo exposes a user-only Unix socket at `<config_dir>/yvo.sock` so agents running
+inside yvo can request related worktrees through `yvo agent split-out`.
 
 ```toml
 [agent_control]
@@ -44,7 +60,7 @@ allow_unregistered_repos = true
 
 ## Orchestration
 
-Dux can create delegation trees where a parent agent dispatches work to child
+Yvo can create delegation trees where a parent agent dispatches work to child
 agents in the same repository or another project. Policy lives in
 `[orchestration]`:
 
@@ -72,24 +88,24 @@ result_max_bytes = 262144
 - `allow_parent_snapshot` permits `--base-mode parent-snapshot`, which captures
   tracked and untracked, non-ignored files in a synthetic baseline commit.
 - `allow_agent_integration` is off by default; a human can still run
-  `dux agent integrate` from a terminal or the UI.
+  `yvo agent integrate` from a terminal or the UI.
 - `wait_default_timeout_secs` should stay below your agent CLI's tool-call
-  timeout. A `dux agent wait` timeout exits 2 and means "poll again".
+  timeout. A `yvo agent wait` timeout exits 2 and means "poll again".
 
-The bundled `skills/dux-split-out/SKILL.md` and
-`skills/dux-orchestrate/SKILL.md` teach supported agents when and how to use
-delegation. Dux does not install skills automatically; copy the files into your
+The bundled `skills/yvo-split-out/SKILL.md` and
+`skills/yvo-orchestrate/SKILL.md` teach supported agents when and how to use
+delegation. Yvo does not install skills automatically; copy the files into your
 agent's global skill directory.
 
 ## Themes
 
-dux writes `config.toml` the first time it launches, so theme setup starts from a real, editable file instead of a guessing game. The generated config includes `[ui].theme = "dux_dark"`, plus comments with built-in theme examples. Edit that value, or use the `change-theme` command from the palette to preview and save a theme from inside the app.
+yvo writes `config.toml` the first time it launches, so theme setup starts from a real, editable file instead of a guessing game. The generated config includes `[ui].theme = "yvo_dark"`, plus comments with built-in theme examples. Edit that value, or use the `change-theme` command from the palette to preview and save a theme from inside the app.
 
 Custom themes live next to the config file:
 
 ```text
-~/.config/dux/themes/my_theme.toml  # Linux
-~/.dux/themes/my_theme.toml         # macOS
+~/.config/yvo/themes/my_theme.toml  # Linux
+~/.yvo/themes/my_theme.toml         # macOS
 ```
 
 Then set:
@@ -99,16 +115,16 @@ Then set:
 theme = "my_theme"
 ```
 
-Theme names resolve in this order: your `themes/<name>.toml` file wins first, then the bundled `dux_dark`, then built-in [Opaline](https://github.com/hyperb1iss/opaline) themes such as `catppuccin_mocha`, `catppuccin_frappe`, `nord`, `dracula`, `gruvbox_dark`, `tokyo_night`, `solarized_dark`, `one_dark`, and `rose_pine`. If the name cannot be loaded, dux falls back to `dux_dark` and writes a warning to the log.
+Theme names resolve in this order: your `themes/<name>.toml` file wins first, then the bundled `yvo_dark`, then built-in [Opaline](https://github.com/hyperb1iss/opaline) themes such as `catppuccin_mocha`, `catppuccin_frappe`, `nord`, `dracula`, `gruvbox_dark`, `tokyo_night`, `solarized_dark`, `one_dark`, and `rose_pine`. If the name cannot be loaded, yvo falls back to `yvo_dark` and writes a warning to the log.
 
-Themes use the [Opaline](https://github.com/hyperb1iss/opaline) TOML format. A small theme only needs semantic tokens; dux derives its app-specific `dux.*` colors from those so you do not have to define every button, gutter, and diff color by hand:
+Themes use the [Opaline](https://github.com/hyperb1iss/opaline) TOML format. A small theme only needs semantic tokens; yvo derives its app-specific `yvo.*` colors from those so you do not have to define every button, gutter, and diff color by hand:
 
 ```toml
 [meta]
 name = "cyber_peacock"
 author = "you"
 variant = "dark"
-description = "A vivid dark theme for dux."
+description = "A vivid dark theme for yvo."
 
 [palette]
 base = "#101018"
@@ -144,7 +160,7 @@ warning = "warning"
 info = "info"
 ```
 
-Want full control? Add explicit `dux.*` tokens. The bundled `assets/themes/dux_dark.toml` is the complete reference, including header chrome, overlays, hints, diffs, help, inputs, and PR colors. PR state colors intentionally default to GitHub-style green, purple, and red so merged, open, and closed states stay recognizable, but you can override `dux.pr_*` tokens too.
+Want full control? Add explicit `yvo.*` tokens. The bundled `assets/themes/yvo_dark.toml` is the complete reference, including header chrome, overlays, hints, diffs, help, inputs, and PR colors. PR state colors intentionally default to GitHub-style green, purple, and red so merged, open, and closed states stay recognizable, but you can override `yvo.pr_*` tokens too.
 
 ## Keybindings
 
