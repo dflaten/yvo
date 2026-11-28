@@ -5,7 +5,7 @@
 ## Table Of Contents
 
 - [Configuration File](#configuration-file)
-- [Migrating From dux](#migrating-from-dux)
+- [Upgrading From dux](#upgrading-from-dux)
 - [Agent Control](#agent-control)
 - [Orchestration](#orchestration)
 - [Themes](#themes)
@@ -28,7 +28,7 @@ yvo config migrate --yes # Apply the move and rewrite stored paths
 
 Override the config directory with the `YVO_HOME` environment variable.
 
-### Migrating From dux
+### Upgrading From dux
 
 If you used this project before the rename, the old state lives at `~/.config/dux/config.toml` (Linux) or `~/.dux/config.toml` (macOS). Close all dux agents, run the command from outside the old directory, and review the plan before applying it:
 
@@ -38,6 +38,8 @@ yvo config migrate --yes
 ```
 
 The migration moves the whole state directory, renames the runtime files, rewrites stored worktree and project paths, updates `[ui].theme` and `[logging].path`, and repairs git worktrees. Custom themes that define `dux.*` tokens need those tokens renamed to `yvo.*`. Re-copy the renamed skills afterward and replace `DUX_*` environment variables with `YVO_*` in your own scripts.
+
+For the complete upgrade flow, including updating the checkout, installing `yvo`, and removing the old binary, see [Upgrading From dux](../README.md#upgrading-from-dux) in the README.
 
 ## Agent Control
 

@@ -32,7 +32,7 @@ yvo is a renamed personal fork of [patrickdappollonio/dux](https://github.com/pa
 - [Delegated Worktrees](#delegated-worktrees)
 - [Documentation](#documentation)
 - [Install](#install)
-- [Migrating From dux](#migrating-from-dux)
+- [Upgrading From dux](#upgrading-from-dux)
 - [Prerequisites](#prerequisites)
 - [Development Setup](#development-setup)
 
@@ -176,18 +176,77 @@ yvo
 
 On first launch, yvo creates a fully commented config file. That file is the documentation for every setting.
 
-## Migrating From dux
+## Upgrading From dux
 
-Existing installs keep their state under `~/.config/dux` (Linux) or `~/.dux` (macOS). yvo refuses to start until that data is moved, so the first launch cannot silently create an empty second workspace.
+These steps apply to any machine that already has dux installed from source. They assume the GitHub repository has been renamed to `dflaten/yvo`.
 
-Close all dux agents, run the migration from outside the old directory, and preview it first:
+1. **Close dux.** Quit the TUI and every dux-managed agent on that machine. The migration refuses to run while the old instance still holds its lock.
+2. **Update the checkout.**
 
-```bash
-yvo config migrate          # show what will move and change
-yvo config migrate --yes    # move the data and rewrite stored paths
-```
+   ```bash
+   cd /path/to/your/dux/checkout
+   git remote set-url origin git@github.com:dflaten/yvo.git   # or the HTTPS URL
+   git fetch origin
+   git checkout main
+   git pull --ff-only
+   ```
 
-The migration moves the config directory, renames `dux.log`/`dux.lock`/`dux.sock` to their yvo names, rewrites project and worktree paths in `sessions.sqlite3`, updates the theme and log path in `config.toml`, and runs `git worktree repair` for affected repositories. Custom themes that define `dux.*` tokens need those tokens renamed to `yvo.*`. Afterward, re-copy `skills/yvo-orchestrate` and `skills/yvo-split-out` into your agent skill directory and update any scripts that use `DUX_BIN`, `DUX_SESSION_ID`, or other `DUX_*` variables to `YVO_*`.
+   If the checkout no longer exists, clone it fresh and continue from there:
+
+   ```bash
+   git clone https://github.com/dflaten/yvo.git
+   cd yvo
+   ```
+
+   Keep the existing directory name if your `config.toml` project path points at it. Renaming the directory means updating that project path too.
+
+3. **Install the new binary.**
+
+   ```bash
+   cargo install --path . --force --locked
+   # or: make install
+   ```
+
+   This installs `yvo`. The old `dux` binary remains on PATH until you remove it.
+
+4. **Back up the small state files, then migrate.** Run this from outside the old state directory:
+
+   ```bash
+   cp ~/.config/dux/config.toml ~/dux-config.backup.toml
+   cp ~/.config/dux/sessions.sqlite3 ~/dux-sessions.backup.sqlite3
+   cd ~
+   yvo config migrate
+   yvo config migrate --yes
+   ```
+
+   On macOS use `~/.dux` paths. If you use a custom `DUX_HOME`, keep it set while migrating (the command reads it as the source); set `YVO_HOME` only if you want a non-default destination.
+
+5. **Refresh skills.**
+
+   ```bash
+   rm -rf ~/.config/opencode/skills/dux-orchestrate ~/.config/opencode/skills/dux-split-out
+   cp -r skills/yvo-orchestrate skills/yvo-split-out ~/.config/opencode/skills/
+   ```
+
+   Adjust the destination for your agent (Claude Code, Codex, OpenCode, etc.).
+
+6. **Update scripts and environment.** Replace `dux` with `yvo`, and replace `DUX_HOME`, `DUX_SOCKET`, `DUX_BIN`, `DUX_SESSION_ID`, and any other `DUX_*` variables with their `YVO_*` equivalents. Custom themes that define `dux.*` tokens need those tokens renamed to `yvo.*`; the migration handles `theme = "dux_dark"`.
+
+7. **Verify and clean up.**
+
+   ```bash
+   yvo --version
+   yvo config path
+   yvo
+   command -v dux
+   rm ~/.cargo/bin/dux   # remove the path shown by `command -v dux`
+   ```
+
+   Check that your sessions and worktrees are listed, and that `git worktree list` in each project points at the new location.
+
+### What the migration changes
+
+The migration moves the state directory, renames `dux.log`/`dux.lock`/`dux.sock`, rewrites stored session/project/delegation paths and config project paths that moved, updates the theme and log settings, and runs `git worktree repair` for every moved worktree, including archived branches. It refuses to start the TUI if legacy data is waiting, so a fresh workspace cannot be created beside the old one.
 
 ## Prerequisites
 
