@@ -13,14 +13,17 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 const COLLAPSED_LEFT_WIDTH: u16 = 5;
 
 /// ASCII art logo displayed in the agent pane when no content is active.
+///
+/// The art must spell `yvo`; it previously still spelled the pre-rename `dux`
+/// even after every surrounding string was updated.
 const ASCII_LOGO: &[&str] = &[
-    "       ░██                       ",
-    "       ░██                       ",
-    " ░████████ ░██    ░██ ░██    ░██ ",
-    "░██    ░██ ░██    ░██  ░██  ░██  ",
-    "░██    ░██ ░██    ░██   ░█████   ",
-    "░██   ░███ ░██   ░███  ░██  ░██  ",
-    " ░█████░██  ░█████░██ ░██    ░██ ",
+    " ░██    ░██ ░██    ░██  ░████████",
+    " ░██    ░██ ░██    ░██ ░██    ░██",
+    " ░██    ░██ ░██    ░██ ░██    ░██",
+    " ░██    ░██  ░██  ░██  ░██    ░██",
+    " ░██    ░██   ░██░██   ░██    ░██",
+    "  ░████████    ░██      ░████████",
+    "        ░██                      ",
 ];
 /// Display width of each line in `ASCII_LOGO` (all lines are equal width).
 const ASCII_LOGO_WIDTH: u16 = 33;
@@ -9365,6 +9368,22 @@ mod tests {
                 "logo line has an unexpected display width: {line:?}"
             );
         }
+    }
+
+    #[test]
+    fn ascii_logo_art_spells_yvo() {
+        // The dimension check cannot catch a logo whose glyphs still spell the
+        // pre-rename product name, so pin the artwork itself as a snapshot.
+        let expected: &[&str] = &[
+            " ░██    ░██ ░██    ░██  ░████████",
+            " ░██    ░██ ░██    ░██ ░██    ░██",
+            " ░██    ░██ ░██    ░██ ░██    ░██",
+            " ░██    ░██  ░██  ░██  ░██    ░██",
+            " ░██    ░██   ░██░██   ░██    ░██",
+            "  ░████████    ░██      ░████████",
+            "        ░██                      ",
+        ];
+        assert_eq!(ASCII_LOGO, expected);
     }
 
     fn line_text(line: &Line<'_>) -> String {
