@@ -754,8 +754,14 @@ pub fn ensure_config(paths: &YvoPaths) -> Result<Config> {
     let deprecations_changed = apply_config_deprecations(&mut doc)?;
     let retired_changed = prune_retired_providers(&mut doc);
     let opencode_resume_changed = disable_unsafe_stock_opencode_resume(&mut doc);
+    let opencode_launch_modes_changed = repair_opencode_launch_modes(&mut doc);
     let launch_modes_changed = ensure_stock_launch_modes(&mut doc);
-    if deprecations_changed || retired_changed || opencode_resume_changed || launch_modes_changed {
+    if deprecations_changed
+        || retired_changed
+        || opencode_resume_changed
+        || opencode_launch_modes_changed
+        || launch_modes_changed
+    {
         fs::write(&paths.config_path, doc.to_string())
             .with_context(|| format!("failed to write {}", paths.config_path.display()))?;
     }
@@ -1030,6 +1036,36 @@ fn ensure_stock_launch_modes(doc: &mut DocumentMut) -> bool {
         changed = true;
     }
     changed
+}
+
+/// The OpenCode launch profiles yvo shipped before OpenCode v2 removed the
+/// root `--agent` flag. Passing them makes the TUI exit with "Unrecognized
+/// flag", so an untouched block is repaired when the config is loaded.
+fn buggy_stock_opencode_launch_modes() -> BTreeMap<String, Vec<String>> {
+    provider_launch_modes(&[
+        ("build", &["--agent", "build"]),
+        ("plan", &["--agent", "plan"]),
+    ])
+}
+
+/// Replace the broken stock OpenCode launch profiles with the current stock
+/// profiles. A customized `launch_modes` table is left untouched so user args
+/// are never rewritten. Returns whether the document changed.
+fn repair_opencode_launch_modes(doc: &mut DocumentMut) -> bool {
+    let Some(providers) = doc.get_mut("providers").and_then(Item::as_table_mut) else {
+        return false;
+    };
+    let Some(table) = providers.get_mut("opencode").and_then(Item::as_table_mut) else {
+        return false;
+    };
+    let Some(parsed) = provider_table_config(table) else {
+        return false;
+    };
+    if parsed.launch_modes != buggy_stock_opencode_launch_modes() {
+        return false;
+    }
+    patch_launch_modes(table, &stock_opencode().launch_modes);
+    true
 }
 
 /// Parse a `[providers.<name>]` table (as it appears in config.toml) into a
@@ -2580,10 +2616,12 @@ fn stock_opencode() -> ProviderCommandConfig {
     ProviderCommandConfig {
         command: "opencode".to_string(),
         args: Vec::new(),
-        launch_modes: provider_launch_modes(&[
-            ("build", &["--agent", "build"]),
-            ("plan", &["--agent", "plan"]),
-        ]),
+        // OpenCode v2's full-screen TUI has no `--agent` flag; it starts with
+        // its default primary agent (`build`) and exits with "Unrecognized
+        // flag" if `--agent` is passed. Keep `build` as an explicit no-op
+        // profile so `--mode build` stays valid. `plan` is selected through
+        // `default_agent` in opencode.json, not through yvo's launch args.
+        launch_modes: provider_launch_modes(&[("build", &[])]),
         resume_args: Some(vec![
             "--session".to_string(),
             "{provider_session_id}".to_string(),
@@ -5302,13 +5340,11 @@ session_discovery = { strategy = "json", roots = ["/tmp/sessions"] }
             opencode
                 .launch_mode_args(Some("build"))
                 .map(|args| args.to_vec()),
-            Some(vec!["--agent".to_string(), "build".to_string()])
+            Some(Vec::new())
         );
-        assert_eq!(
-            opencode
-                .launch_mode_args(Some("plan"))
-                .map(|args| args.to_vec()),
-            Some(vec!["--agent".to_string(), "plan".to_string()])
+        assert!(
+            !opencode.has_launch_mode("plan"),
+            "OpenCode v2 selects plan through opencode.json, not a CLI flag"
         );
         assert!(
             config
@@ -5379,8 +5415,8 @@ session_discovery = { strategy = "json", roots = ["/tmp/sessions"] }
         render_provider_config(&mut rendered, "opencode", &stock_opencode());
 
         assert!(rendered.contains("[providers.opencode.launch_modes]"));
-        assert!(rendered.contains("build = [\"--agent\", \"build\"]"));
-        assert!(rendered.contains("plan = [\"--agent\", \"plan\"]"));
+        assert!(rendered.contains("build = []"));
+        assert!(!rendered.contains("--agent"));
     }
 
     #[test]
@@ -5406,7 +5442,8 @@ session_discovery = { strategy = "json", roots = ["/tmp/sessions"] }
         let saved = std::fs::read_to_string(&paths.config_path).expect("read config");
         assert!(saved.contains("# Named launch profiles."));
         assert!(saved.contains("[providers.opencode.launch_modes]"));
-        assert!(saved.contains("build = [\"--agent\", \"build\"]"));
+        assert!(saved.contains("build = []"));
+        assert!(!saved.contains("--agent"));
     }
 
     #[test]
@@ -5435,6 +5472,88 @@ session_discovery = { strategy = "json", roots = ["/tmp/sessions"] }
 
         assert!(!ensure_stock_launch_modes(&mut doc));
         assert!(doc["providers"]["opencode"].get("launch_modes").is_none());
+    }
+
+    #[test]
+    fn repair_opencode_launch_modes_rewrites_the_buggy_stock_profiles() {
+        let mut doc: DocumentMut = r#"
+            [providers.opencode]
+            command = "opencode"
+            args = []
+
+            [providers.opencode.launch_modes]
+            build = ["--agent", "build"]
+            plan = ["--agent", "plan"]
+        "#
+        .parse()
+        .expect("parse buggy stock");
+
+        assert!(repair_opencode_launch_modes(&mut doc));
+
+        let modes = doc["providers"]["opencode"]["launch_modes"]
+            .as_table()
+            .expect("launch modes");
+        assert!(modes.get("plan").is_none());
+        assert_eq!(
+            modes
+                .get("build")
+                .and_then(|item| item.as_array())
+                .map(|args| args.len()),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn repair_opencode_launch_modes_leaves_customized_profiles_alone() {
+        let mut doc: DocumentMut = r#"
+            [providers.opencode]
+            command = "opencode"
+            args = []
+
+            [providers.opencode.launch_modes]
+            build = ["--agent", "build"]
+            plan = ["--agent", "plan"]
+            review = ["--agent", "review"]
+        "#
+        .parse()
+        .expect("parse customized profiles");
+
+        assert!(!repair_opencode_launch_modes(&mut doc));
+        assert!(
+            doc["providers"]["opencode"]["launch_modes"]
+                .as_table()
+                .expect("launch modes")
+                .get("review")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn ensure_config_repairs_broken_stock_opencode_launch_modes() {
+        use tempfile::tempdir;
+        let tmp = tempdir().expect("tempdir");
+        let paths = YvoPaths {
+            config_path: tmp.path().join("config.toml"),
+            sessions_db_path: tmp.path().join("sessions.sqlite3"),
+            worktrees_root: tmp.path().join("worktrees"),
+            control_socket_path: tmp.path().to_path_buf().join("yvo.sock"),
+            lock_path: tmp.path().join("yvo.lock"),
+            root: tmp.path().to_path_buf(),
+        };
+        let mut rendered = String::new();
+        render_provider_config(&mut rendered, "opencode", &stock_opencode());
+        let rendered = rendered.replace(
+            "build = []\n",
+            "build = [\"--agent\", \"build\"]\nplan = [\"--agent\", \"plan\"]\n",
+        );
+        std::fs::write(&paths.config_path, rendered).expect("seed buggy config");
+
+        ensure_config(&paths).expect("load config");
+
+        let saved = std::fs::read_to_string(&paths.config_path).expect("read config");
+        assert!(saved.contains("build = []"));
+        assert!(!saved.contains("--agent"));
+        assert!(!saved.contains("plan ="));
     }
 
     #[test]
