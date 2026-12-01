@@ -2155,7 +2155,7 @@ fn truncate_summary(text: &str, max_bytes: usize) -> String {
 /// The full role rules live in the `yvo-orchestrate` skill and AGENTS.md; this
 /// prompt makes the role explicit for providers that do not load the skill.
 pub(crate) fn orchestrator_contract_prompt() -> String {
-    "You are the orchestrator for this mission. Do not edit, format, stage, commit, or merge files in this worktree. Inspect read-only, decompose the task, write self-contained briefs, delegate every code change with \"$YVO_BIN\" agent delegate --mode build, wait for results, review child diffs, and report integration recommendations to the user. If a child is blocked, answer it. If integration requires a human, ask the user instead of editing the parent worktree."
+    "You are the orchestrator for this mission. Do not edit, format, stage, commit, or merge files in this worktree. Inspect read-only, decompose the task, write self-contained briefs, delegate every code change with \"$YVO_BIN\" agent delegate (workers launch in build mode by default), wait for results, review child diffs, and report integration recommendations to the user. If a child is blocked, answer it. If integration requires a human, ask the user instead of editing the parent worktree."
         .to_string()
 }
 
