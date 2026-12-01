@@ -1444,7 +1444,9 @@ mod tests {
         let mut store = test_store();
         let now = Utc::now();
         let older = test_session("older", now, now);
-        let newer = test_session("newer", now, now);
+        let mut newer = test_session("newer", now, now);
+        newer.role = AgentRole::Orchestrator;
+        newer.launch_mode = Some("plan".to_string());
         store.upsert_session(&older).unwrap();
         store.upsert_session(&newer).unwrap();
         store.archive_and_delete_session(&older).unwrap();
@@ -1464,6 +1466,8 @@ mod tests {
 
         let restored = store.restore_deleted_session("newer").unwrap().unwrap();
         assert_eq!(restored.id, "newer");
+        assert_eq!(restored.role, AgentRole::Orchestrator);
+        assert_eq!(restored.launch_mode.as_deref(), Some("plan"));
         assert_eq!(store.load_deleted_sessions().unwrap().len(), 1);
         assert_eq!(store.load_sessions().unwrap()[0].id, "newer");
         assert!(store.restore_deleted_session("newer").unwrap().is_none());
