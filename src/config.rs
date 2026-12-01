@@ -1020,6 +1020,12 @@ fn ensure_stock_launch_modes(doc: &mut DocumentMut) -> bool {
             }
             modes[mode] = toml_edit::value(array);
         }
+        modes.decor_mut().set_prefix(
+            "# Named launch profiles. Yvo appends the selected profile's args after\n\
+             # `args` and before resume/fork args. `[orchestration] delegated_agent_mode`\n\
+             # chooses the default for delegated workers; `orchestrator_mode` optionally\n\
+             # chooses one for orchestrator agents. Use \"none\" to launch with plain args.\n",
+        );
         table.insert("launch_modes", Item::Table(modes));
         changed = true;
     }
@@ -5398,6 +5404,7 @@ session_discovery = { strategy = "json", roots = ["/tmp/sessions"] }
         ensure_config(&paths).expect("load config");
 
         let saved = std::fs::read_to_string(&paths.config_path).expect("read config");
+        assert!(saved.contains("# Named launch profiles."));
         assert!(saved.contains("[providers.opencode.launch_modes]"));
         assert!(saved.contains("build = [\"--agent\", \"build\"]"));
     }
