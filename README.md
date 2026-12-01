@@ -105,7 +105,8 @@ Use `--mode build` on `yvo agent delegate` to select it explicitly, or
 `--mode none` to launch with plain provider args. An agent created with the
 **Orchestrator** option is a coordinator: it should not edit its own worktree,
 and the sidebar labels its multi-repository mission with the branch name rather
-than the source project. The child reports back with:
+than the source project (scratch missions keep their title). The child reports
+back with:
 
 ```bash
 "$YVO_BIN" agent finish --status success --summary-file - <<'YVO'
