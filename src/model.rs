@@ -285,6 +285,39 @@ impl AgentGroup {
     }
 }
 
+/// What kind of work an agent session owns.
+///
+/// Orchestrators coordinate a mission that can span repositories. They should
+/// not edit their own worktree; every code change belongs to a worker.
+/// Workers own the changes in their worktree and may still delegate independent
+/// sub-tasks of their own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentRole {
+    #[default]
+    Worker,
+    Orchestrator,
+}
+
+impl AgentRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Worker => "worker",
+            Self::Orchestrator => "orchestrator",
+        }
+    }
+
+    pub fn from_str(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "orchestrator" => Self::Orchestrator,
+            _ => Self::Worker,
+        }
+    }
+
+    pub fn is_orchestrator(self) -> bool {
+        matches!(self, Self::Orchestrator)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct AgentSession {
     pub id: String,
@@ -295,6 +328,10 @@ pub struct AgentSession {
     pub branch_name: String,
     pub worktree_path: String,
     pub title: Option<String>,
+    pub role: AgentRole,
+    /// Provider launch profile selected when this session was created.
+    /// Persisted so reconnects and resumes keep the same mode.
+    pub launch_mode: Option<String>,
     pub started_providers: Vec<String>,
     pub provider_session_ids: BTreeMap<String, String>,
     pub desired_running: bool,
@@ -311,6 +348,34 @@ impl AgentSession {
     /// project worktree.
     pub fn is_scratch(&self) -> bool {
         self.project_id == SCRATCH_PROJECT_ID
+    }
+
+    /// Human-facing name for an agent row or status message.
+    ///
+    /// Orchestrators span repositories and use their branch (agent) name. A
+    /// scratch orchestrator has no repository branch, so it keeps its title.
+    pub fn display_name(&self) -> String {
+        if self.role.is_orchestrator() && !self.is_scratch() {
+            self.branch_name.clone()
+        } else {
+            self.title
+                .clone()
+                .unwrap_or_else(|| self.branch_name.clone())
+        }
+    }
+
+    /// Label for a mission root and its Delegated work heading.
+    ///
+    /// Repository missions use the branch name so the label stays repo-neutral.
+    /// A scratch mission has no repository branch and keeps its title.
+    pub fn mission_name(&self) -> String {
+        if self.is_scratch() {
+            self.title
+                .clone()
+                .unwrap_or_else(|| self.branch_name.clone())
+        } else {
+            self.branch_name.clone()
+        }
     }
 
     pub fn has_started_provider(&self, provider: &ProviderKind) -> bool {
@@ -479,6 +544,9 @@ pub struct Delegation {
     pub base_label: Option<String>,
     pub requested_name: Option<String>,
     pub provider: Option<String>,
+    /// Raw provider launch profile requested for the child. This keeps an
+    /// explicit `"none"` so retries do not fall back to the configured default.
+    pub launch_mode: Option<String>,
     pub state: DelegationState,
     pub state_reason: Option<String>,
     pub result_id: Option<String>,

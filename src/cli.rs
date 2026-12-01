@@ -155,6 +155,18 @@ fn run_diff_raw(_current_raw: &str, current: &Config) -> Result<()> {
 }
 
 fn run_diff_summary(current: &Config) -> Result<()> {
+    let changes = diff_summary_changes(current);
+    if changes.is_empty() {
+        println!("config matches defaults — no differences");
+    } else {
+        for line in &changes {
+            println!("  {line}");
+        }
+    }
+    Ok(())
+}
+
+fn diff_summary_changes(current: &Config) -> Vec<String> {
     let defaults = Config::default();
     let mut changes = Vec::new();
 
@@ -246,6 +258,18 @@ fn run_diff_summary(current: &Config) -> Result<()> {
         "orchestration.cross_repo_default_base",
         &defaults.orchestration.cross_repo_default_base,
         &current.orchestration.cross_repo_default_base,
+    );
+    diff_str(
+        &mut changes,
+        "orchestration.delegated_agent_mode",
+        &defaults.orchestration.delegated_agent_mode,
+        &current.orchestration.delegated_agent_mode,
+    );
+    diff_str(
+        &mut changes,
+        "orchestration.orchestrator_mode",
+        &defaults.orchestration.orchestrator_mode,
+        &current.orchestration.orchestrator_mode,
     );
     diff_bool(
         &mut changes,
@@ -474,14 +498,7 @@ fn run_diff_summary(current: &Config) -> Result<()> {
         ));
     }
 
-    if changes.is_empty() {
-        println!("config matches defaults — no differences");
-    } else {
-        for line in &changes {
-            println!("  {line}");
-        }
-    }
-    Ok(())
+    changes
 }
 
 // ---------------------------------------------------------------------------
@@ -656,6 +673,9 @@ fn diff_providers(changes: &mut Vec<String>, defaults: &Config, current: &Config
                         "providers.{name}.command: {} -> {}",
                         default_cfg.command, current_cfg.command
                     ));
+                }
+                if default_cfg.launch_modes != current_cfg.launch_modes {
+                    changes.push(format!("providers.{name}.launch_modes: (changed)"));
                 }
             }
             None => {
@@ -835,6 +855,8 @@ delegate options:
   --base <ref>            Explicit base branch/tag/commit
   --base-session <id>     Sibling session for sibling-head
   --provider <name>       Provider override (defaults to the target project's provider)
+  --mode <name>           Provider launch mode for the child, e.g. build or plan
+                          (defaults to [orchestration] delegated_agent_mode; \"none\" disables)
   --brief <text>          Initial task brief for the child agent
   --brief-file <path|->   Read the task brief from a file or stdin
   --prompt <text>         Alias for --brief
@@ -896,6 +918,7 @@ fn run_agent_delegate(args: &[String], paths: &YvoPaths, legacy_split_out: bool)
     let mut base_mode = None;
     let mut base_session = None;
     let mut provider = None;
+    let mut mode = None;
     let mut prompt = None;
     let mut prompt_file = None;
     let mut request_key = None;
@@ -924,6 +947,7 @@ fn run_agent_delegate(args: &[String], paths: &YvoPaths, legacy_split_out: bool)
             "--base-mode" => base_mode = Some(take_value("--base-mode")?),
             "--base-session" => base_session = Some(take_value("--base-session")?),
             "--provider" => provider = Some(take_value("--provider")?),
+            "--mode" => mode = Some(take_value("--mode")?),
             "--brief" | "--prompt" => prompt = Some(take_value("--brief")?),
             "--brief-file" | "--prompt-file" => prompt_file = Some(take_value("--brief-file")?),
             "--request-key" => request_key = Some(take_value("--request-key")?),
@@ -962,6 +986,13 @@ fn run_agent_delegate(args: &[String], paths: &YvoPaths, legacy_split_out: bool)
     {
         bail!(
             "invalid agent name \"{name}\". Use letters, numbers, dashes, underscores, and slashes."
+        );
+    }
+    if let Some(mode) = mode.as_deref()
+        && !crate::config::is_valid_launch_mode_name(mode)
+    {
+        bail!(
+            "invalid launch mode \"{mode}\". Use letters, numbers, dashes, and underscores, or \"none\"."
         );
     }
     if let Some(file) = prompt_file {
@@ -1010,6 +1041,7 @@ fn run_agent_delegate(args: &[String], paths: &YvoPaths, legacy_split_out: bool)
         name: name.clone(),
         base,
         provider,
+        mode,
         prompt,
         timeout_ms: timeout_secs.map(|seconds| seconds.saturating_mul(1000)),
         title,
@@ -2234,6 +2266,34 @@ mod tests {
     }
 
     #[test]
+    fn diff_summary_reports_launch_mode_changes() {
+        let mut current = Config::default();
+        current.orchestration.delegated_agent_mode = "none".to_string();
+        current
+            .providers
+            .commands
+            .get_mut("opencode")
+            .expect("opencode")
+            .launch_modes
+            .clear();
+
+        let changes = diff_summary_changes(&current);
+
+        assert!(
+            changes
+                .iter()
+                .any(|change| change.contains("orchestration.delegated_agent_mode")),
+            "orchestration mode change was not reported: {changes:?}"
+        );
+        assert!(
+            changes
+                .iter()
+                .any(|change| change.contains("providers.opencode.launch_modes")),
+            "provider launch mode change was not reported: {changes:?}"
+        );
+    }
+
+    #[test]
     fn diff_str_records_change() {
         let mut changes = Vec::new();
         diff_str(&mut changes, "test.key", "old", "new");
@@ -2353,6 +2413,8 @@ mod tests {
                     branch_name: format!("branch-{id}"),
                     worktree_path: worktree.to_string_lossy().to_string(),
                     title: None,
+                    role: crate::model::AgentRole::Worker,
+                    launch_mode: None,
                     started_providers: Vec::new(),
                     provider_session_ids: Default::default(),
                     desired_running: false,

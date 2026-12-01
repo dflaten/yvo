@@ -510,12 +510,25 @@ fn left_section_separator_line(width: u16, theme: &Theme, label: &str) -> Line<'
     ])
 }
 
-/// The repository-name prefix on a Delegated work session row.
+/// Display label for a session inside Delegated work.
 ///
-/// Origins and split-out members both carry this prefix so the user can tell
-/// which repo each agent belongs to. It uses the same body-text color as the
-/// project tree so the repo names stay as legible as project headers instead
-/// of fading into the de-emphasized hint color.
+/// Mission roots span repositories, so they use the branch (agent) name and
+/// ignore both the project name and any display title. Delegated children keep
+/// their title when one exists.
+fn delegated_session_label(session: &AgentSession, is_mission_root: bool) -> String {
+    if is_mission_root {
+        session.mission_name()
+    } else {
+        session.display_name()
+    }
+}
+
+/// The repository-name prefix on a Delegated work child row.
+///
+/// Child rows carry this prefix so the user can tell which repo each agent
+/// belongs to. It uses the same body-text color as the project tree so the repo
+/// names stay as legible as project headers instead of fading into the
+/// de-emphasized hint color.
 fn related_repo_name_span(project_name: &str, theme: &Theme) -> Span<'static> {
     Span::styled(
         format!("{project_name} · "),
@@ -1097,10 +1110,7 @@ impl App {
                         )
                     };
                     let connector = if is_last { "└ " } else { "├ " };
-                    let label = session
-                        .title
-                        .clone()
-                        .unwrap_or_else(|| session.branch_name.clone());
+                    let label = delegated_session_label(session, is_related_origin);
                     let (dot, dot_color) =
                         if let Some(delegation) = self.delegation_for_session(&session.id) {
                             delegation_state_dot(&self.theme, delegation.state)
@@ -1146,12 +1156,16 @@ impl App {
                         &self.sessions,
                         &related_group_ids,
                     );
+                    let is_orchestrator = session.role.is_orchestrator();
                     let mut trailing_width = 0;
                     if has_pr {
                         trailing_width += display_width(" (PR)");
                     }
                     if swap_pending {
                         trailing_width += display_width(" (↻)");
+                    }
+                    if is_orchestrator {
+                        trailing_width += display_width(" ORCH");
                     }
                     if let Some(count) = related_count {
                         trailing_width += display_width(&format!(" ⇄ {count}"));
@@ -1174,13 +1188,11 @@ impl App {
                             Style::default().fg(self.theme.project_icon),
                         )]
                     };
-                    if is_related || is_related_origin {
-                        if is_related {
-                            spans.push(Span::styled(
-                                "↳ ",
-                                Style::default().fg(self.theme.related_link_fg),
-                            ));
-                        }
+                    if is_related {
+                        spans.push(Span::styled(
+                            "↳ ",
+                            Style::default().fg(self.theme.related_link_fg),
+                        ));
                         let project_name = self
                             .projects
                             .iter()
@@ -1218,6 +1230,12 @@ impl App {
                         .saturating_sub(used_width + trailing_width);
                     let label = truncate_to_width(&label, label_budget);
                     spans.push(Span::styled(label, title_style));
+                    if is_orchestrator {
+                        spans.push(Span::styled(
+                            " ORCH",
+                            Style::default().fg(self.theme.related_link_fg),
+                        ));
+                    }
                     if has_pr {
                         spans.push(Span::styled(
                             " (PR)",
@@ -1535,13 +1553,7 @@ impl App {
                     .sessions
                     .iter()
                     .find(|candidate| candidate.id == delegation.parent_session_id)
-                    .map(|parent| {
-                        parent
-                            .title
-                            .clone()
-                            .filter(|title| !title.trim().is_empty())
-                            .unwrap_or_else(|| parent.branch_name.clone())
-                    })
+                    .map(|parent| parent.mission_name())
                     .unwrap_or_else(|| "a parent agent".to_string());
                 Some((delegation, parent_label))
             })
@@ -7126,11 +7138,19 @@ impl App {
             PromptState::NameNewAgent {
                 request,
                 input,
+                role,
                 randomize_name,
                 focus,
                 ..
             } => {
                 self.render_dim_overlay(frame);
+                let orchestrator_checkbox = Checkbox::new("Orchestrator (coordinate only)")
+                    .checked(role.is_orchestrator())
+                    .state(if *focus == NameNewAgentFocus::OrchestratorCheckbox {
+                        CheckboxState::Focused
+                    } else {
+                        CheckboxState::Normal
+                    });
                 let randomize_checkbox = Checkbox::new("Use randomized pet name")
                     .checked(*randomize_name)
                     .state(if *focus == NameNewAgentFocus::RandomizedNameCheckbox {
@@ -7140,6 +7160,14 @@ impl App {
                     });
                 let dialog_width = 60.min(frame.area().width.max(1));
                 let inner_width = dialog_width.saturating_sub(2);
+                let orchestrator_checkbox_height = orchestrator_checkbox
+                    .layout(
+                        inner_width,
+                        orchestrator_checkbox.marker_style(Style::default()),
+                        orchestrator_checkbox.label_style(Style::default()),
+                    )
+                    .height
+                    .saturating_add(1);
                 let randomize_checkbox_height = randomize_checkbox
                     .layout(
                         inner_width,
@@ -7173,7 +7201,8 @@ impl App {
                 let context_height = u16::from(context_line.is_some());
                 let area = centered_rect_exact(
                     dialog_width,
-                    8 + context_height
+                    10 + context_height
+                        + orchestrator_checkbox_height
                         + checkbox_spacing
                         + randomize_checkbox_height
                         + footer_spacing,
@@ -7190,6 +7219,8 @@ impl App {
                     context_area,
                     input_area,
                     _,
+                    orchestrator_checkbox_area,
+                    _,
                     randomize_checkbox_area,
                     _,
                     hint_area,
@@ -7199,6 +7230,8 @@ impl App {
                         Constraint::Length(1),
                         Constraint::Length(context_height),
                         Constraint::Length(3),
+                        Constraint::Length(checkbox_spacing),
+                        Constraint::Length(orchestrator_checkbox_height),
                         Constraint::Length(checkbox_spacing),
                         Constraint::Length(randomize_checkbox_height),
                         Constraint::Length(footer_spacing),
@@ -7262,6 +7295,25 @@ impl App {
                     .block(input_block)
                     .render(input_area, frame.buffer_mut());
 
+                let (orchestrator_checkbox_rect, _) = self.render_overlay_checkbox(
+                    frame,
+                    orchestrator_checkbox_area,
+                    "Orchestrator (coordinate only)",
+                    role.is_orchestrator(),
+                    if *focus == NameNewAgentFocus::OrchestratorCheckbox {
+                        CheckboxState::Focused
+                    } else {
+                        CheckboxState::Normal
+                    },
+                    Some(Line::from(Span::styled(
+                        format!(
+                            "{}Do not edit this worktree; delegate every change",
+                            Checkbox::indent()
+                        ),
+                        Style::default().fg(self.theme.hint_desc_fg),
+                    ))),
+                );
+
                 let (randomized_name_checkbox_rect, _) = self.render_overlay_checkbox(
                     frame,
                     randomize_checkbox_area,
@@ -7307,6 +7359,10 @@ impl App {
                 Paragraph::new(Line::from(hints)).render(hint_area, frame.buffer_mut());
                 self.overlay_layout.active = OverlayMouseLayout::NameNewAgent {
                     input: input_inner,
+                    orchestrator_checkbox: Some(OverlayCheckbox {
+                        id: OverlayCheckboxId::NameNewAgentOrchestrator,
+                        rect: orchestrator_checkbox_rect,
+                    }),
                     checkbox: Some(OverlayCheckbox {
                         id: OverlayCheckboxId::NameNewAgentRandomizedPetName,
                         rect: randomized_name_checkbox_rect,
@@ -7979,7 +8035,7 @@ impl App {
         let title = match self.selected_session() {
             Some(session) => {
                 let provider = capitalize(self.running_provider_for(session).as_str());
-                let name = session.title.as_deref().unwrap_or(&session.branch_name);
+                let name = session.display_name();
                 let pr_suffix = self
                     .pr_statuses
                     .get(&session.id)
@@ -9406,6 +9462,8 @@ mod tests {
             branch_name: id.to_string(),
             worktree_path: format!("/tmp/{project_id}/worktrees/{id}"),
             title: None,
+            role: crate::model::AgentRole::Worker,
+            launch_mode: None,
             started_providers: Vec::new(),
             provider_session_ids: Default::default(),
             desired_running: false,
@@ -9443,6 +9501,7 @@ mod tests {
             base_label: Some("parent @ abc123".to_string()),
             requested_name: None,
             provider: Some("codex".to_string()),
+            launch_mode: None,
             state: DelegationState::Queued,
             state_reason: None,
             result_id: None,
@@ -9688,6 +9747,20 @@ mod tests {
         assert_eq!(
             line_text(&left_section_separator_line(0, &theme, "Scratch")),
             ""
+        );
+    }
+
+    #[test]
+    fn mission_root_label_uses_the_branch_name_not_the_title() {
+        let mut session = test_session("origin", "frontend");
+        session.branch_name = "add-address-field".to_string();
+        session.title = Some("Address form work".to_string());
+
+        assert_eq!(delegated_session_label(&session, true), "add-address-field");
+        assert_eq!(
+            delegated_session_label(&session, false),
+            "Address form work",
+            "delegated children keep their display title"
         );
     }
 

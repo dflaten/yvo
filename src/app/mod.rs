@@ -799,6 +799,7 @@ pub(crate) enum ConfirmNonDefaultBranchFocus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NameNewAgentFocus {
     Input,
+    OrchestratorCheckbox,
     RandomizedNameCheckbox,
 }
 
@@ -944,6 +945,7 @@ pub(crate) enum PromptState {
     NameNewAgent {
         request: CreateAgentRequest,
         input: TextInput,
+        role: crate::model::AgentRole,
         randomize_name: bool,
         randomized_name: Option<String>,
         focus: NameNewAgentFocus,
@@ -975,6 +977,7 @@ pub(crate) enum PromptState {
         request: CreateAgentRequest,
         branch_name: String,
         location: crate::git::BranchLocation,
+        role: crate::model::AgentRole,
         confirm_selected: bool, // false = Cancel (default), true = Use Existing
     },
     DebugInput {
@@ -1467,6 +1470,7 @@ impl OverlayMouseLayoutState {
 pub(crate) enum OverlayCheckboxId {
     RenameSessionBranch,
     NonDefaultBranchCheckoutDefault,
+    NameNewAgentOrchestrator,
     NameNewAgentRandomizedPetName,
     ConfigReloadRecoverOldConfig,
 }
@@ -1603,6 +1607,7 @@ pub(crate) enum OverlayMouseLayout {
     },
     NameNewAgent {
         input: Rect,
+        orchestrator_checkbox: Option<OverlayCheckbox>,
         checkbox: Option<OverlayCheckbox>,
     },
 }
@@ -2021,11 +2026,10 @@ pub(crate) fn related_group_label_for(sessions: &[AgentSession], group: &AgentGr
     if let Some(origin_id) = group.origin_session_id.as_deref()
         && let Some(origin) = sessions.iter().find(|session| session.id == origin_id)
     {
-        return origin
-            .title
-            .clone()
-            .filter(|title| !title.trim().is_empty())
-            .unwrap_or_else(|| origin.branch_name.clone());
+        // A mission can span repositories, so its label is the origin agent's
+        // branch name rather than a project-scoped title. Scratch missions have
+        // no repository branch and keep their title.
+        return origin.mission_name();
     }
     if group.label.trim().is_empty() {
         "Delegated work".to_string()
@@ -2181,6 +2185,7 @@ pub(crate) enum CreateAgentRequest {
         base_ref: Option<String>,
         base_label: String,
         provider: Option<ProviderKind>,
+        launch_mode: Option<String>,
         handoff_prompt: Option<String>,
         project_added: bool,
     },
@@ -2225,6 +2230,7 @@ pub(crate) struct SplitOutPlan {
     pub(crate) brief_path: String,
     pub(crate) name: Option<String>,
     pub(crate) provider: Option<ProviderKind>,
+    pub(crate) launch_mode: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -2244,6 +2250,7 @@ pub(crate) struct SplitOutCreateRequest {
     pub(crate) base_ref: Option<String>,
     pub(crate) base_label: String,
     pub(crate) provider: ProviderKind,
+    pub(crate) launch_mode: Option<String>,
     pub(crate) handoff_prompt: Option<String>,
     pub(crate) project_added: bool,
 }
@@ -3155,7 +3162,7 @@ impl App {
             if let Some(pty) = self.providers.get(&session.id)
                 && let Some(pid) = pty.child_process_id()
             {
-                let title = session.title.as_deref().unwrap_or(&session.branch_name);
+                let title = session.display_name();
                 let provider = session.provider.as_str();
                 targets.push((format!("Agent ({provider}): {title}"), pid));
             }
@@ -3673,9 +3680,9 @@ impl App {
     pub(crate) fn sort_sessions_by_name(&mut self) {
         let target = self.selected_left_target();
         self.sessions.sort_by(|a, b| {
-            let name_a = a.title.as_deref().unwrap_or(&a.branch_name);
-            let name_b = b.title.as_deref().unwrap_or(&b.branch_name);
-            name_a.to_lowercase().cmp(&name_b.to_lowercase())
+            a.display_name()
+                .to_lowercase()
+                .cmp(&b.display_name().to_lowercase())
         });
         self.rebuild_left_items();
         if let Some(target) = target {
@@ -4907,6 +4914,8 @@ mod tests {
             branch_name: id.to_string(),
             worktree_path: format!("/tmp/worktrees/{id}"),
             title: None,
+            role: crate::model::AgentRole::Worker,
+            launch_mode: None,
             started_providers: Vec::new(),
             provider_session_ids: Default::default(),
             desired_running: false,
@@ -4944,6 +4953,7 @@ mod tests {
             base_label: Some("parent @ abc123".to_string()),
             requested_name: Some(id.to_string()),
             provider: Some("codex".to_string()),
+            launch_mode: None,
             state: DelegationState::Queued,
             state_reason: Some("waiting for a worker slot".to_string()),
             result_id: None,
@@ -5480,6 +5490,34 @@ mod tests {
 
         assert!(items.contains(&LeftItem::RelatedGroupLabel(0)));
         assert!(items.contains(&LeftItem::Session(0)));
+    }
+
+    #[test]
+    fn orchestrator_labels_use_the_branch_except_for_scratch_missions() {
+        let mut session = test_session("frontend-orchestrator", "frontend", 0);
+        session.role = crate::model::AgentRole::Orchestrator;
+        session.branch_name = "add-address-field".to_string();
+        session.title = Some("Address form work".to_string());
+
+        assert_eq!(session.display_name(), "add-address-field");
+        assert_eq!(session.mission_name(), "add-address-field");
+
+        session.project_id = SCRATCH_PROJECT_ID.to_string();
+        assert_eq!(session.display_name(), "Address form work");
+        assert_eq!(session.mission_name(), "Address form work");
+    }
+
+    #[test]
+    fn mission_group_label_uses_the_origin_branch_not_a_project_or_title() {
+        let mut origin = test_session("origin", "frontend", 0);
+        origin.branch_name = "add-address-field".to_string();
+        origin.title = Some("Address form work".to_string());
+        let group = AgentGroup::new("Address form work".to_string(), Some(origin.id.clone()));
+
+        assert_eq!(
+            related_group_label_for(std::slice::from_ref(&origin), &group),
+            "add-address-field"
+        );
     }
 
     #[test]
@@ -6059,6 +6097,8 @@ leading_branch = "main"
             branch_name: "existing".to_string(),
             worktree_path: existing.to_string_lossy().to_string(),
             title: None,
+            role: crate::model::AgentRole::Worker,
+            launch_mode: None,
             started_providers: Vec::new(),
             provider_session_ids: Default::default(),
             desired_running: false,

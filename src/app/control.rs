@@ -387,6 +387,7 @@ impl App {
             base_label: None,
             requested_name: params.name.clone(),
             provider: params.provider.clone(),
+            launch_mode: params.mode.clone(),
             state: DelegationState::Queued,
             state_reason: Some("waiting for a creation slot".to_string()),
             result_id: None,
@@ -427,10 +428,7 @@ impl App {
             self.pending_control_responses
                 .insert(request_id.clone(), respond);
         }
-        let source_label = source_session
-            .title
-            .clone()
-            .unwrap_or_else(|| source_session.branch_name.clone());
+        let source_label = self.session_label(&source_session);
         self.set_busy(format!(
             "Agent \"{source_label}\" asked yvo to create delegated work. Queueing \"{}\"...",
             delegation.title
@@ -565,8 +563,9 @@ impl App {
         if text.trim().is_empty() {
             text = "(No brief was supplied.)".to_string();
         }
+        let mission_rules = "\n\n## Mission rules\n\n- The parent agent owns this delegation. Do not edit its worktree or any sibling worktree.\n- You own the changes in this worktree.\n- Commit your work on your branch.\n";
         let completion = "\n\n## Completion contract\n\nWhen the task is done, run:\n\n```bash\n\"$YVO_BIN\" agent finish --status success --summary-file - <<'YVO'\nOne or two paragraphs: what changed, how it was verified, and anything the parent must know before integrating.\nYVO\n```\n\nIf you need input, use `--status blocked` and put the question in the summary. If you failed, use `--status failed` and include the error.\n";
-        write_delegation_file(destination, &format!("{text}{completion}"))?;
+        write_delegation_file(destination, &format!("{text}{mission_rules}{completion}"))?;
         if let Some(staged) = params.brief_path.as_deref() {
             let _ = fs::remove_file(staged);
         }
@@ -714,6 +713,8 @@ impl App {
                 .provider
                 .as_ref()
                 .map(|provider| provider.as_str().to_string());
+            // Keep the raw requested mode (including an explicit "none") so a
+            // retry does not silently fall back to the configured default.
             delegation.state = DelegationState::Preparing;
             delegation.state_reason = Some("creating the delegated worktree".to_string());
             delegation.updated_at = Utc::now();
@@ -789,10 +790,7 @@ impl App {
             );
             return;
         };
-        let source_label = source_session
-            .title
-            .clone()
-            .unwrap_or_else(|| source_session.branch_name.clone());
+        let source_label = self.session_label(&source_session);
         let group = match self.ensure_group_for_source(&source_session) {
             Ok(group) => group,
             Err(err) => {
@@ -853,6 +851,7 @@ impl App {
             base_ref: plan.base_ref,
             base_label: plan.base_label,
             provider: plan.provider,
+            launch_mode: plan.launch_mode.clone(),
             handoff_prompt,
             project_added: plan.project_is_new,
         };
@@ -875,28 +874,14 @@ impl App {
             {
                 return Ok(group);
             }
-            let mut group = AgentGroup::new(
-                source
-                    .title
-                    .clone()
-                    .filter(|title| !title.trim().is_empty())
-                    .unwrap_or_else(|| source.branch_name.clone()),
-                Some(source.id.clone()),
-            );
+            let mut group = AgentGroup::new(source.mission_name(), Some(source.id.clone()));
             group.id = group_id.to_string();
             self.session_store.upsert_group(&group)?;
             self.groups.push(group.clone());
             return Ok(group);
         }
 
-        let group = AgentGroup::new(
-            source
-                .title
-                .clone()
-                .filter(|title| !title.trim().is_empty())
-                .unwrap_or_else(|| source.branch_name.clone()),
-            Some(source.id.clone()),
-        );
+        let group = AgentGroup::new(source.mission_name(), Some(source.id.clone()));
         self.session_store.upsert_group(&group)?;
         self.session_store.set_session_group(
             &source.id,
@@ -1262,9 +1247,7 @@ impl App {
         self.refresh_after_left_selection_change(&previous);
         self.set_info(format!(
             "Switched to related agent \"{}\" in project \"{}\".",
-            next.title
-                .clone()
-                .unwrap_or_else(|| next.branch_name.clone()),
+            self.session_label(next),
             project_name
         ));
         Ok(())
@@ -1382,6 +1365,7 @@ impl App {
             depth: delegation.depth,
             iteration: delegation.iteration,
             provider: delegation.provider.clone(),
+            launch_mode: delegation.launch_mode.clone(),
             result_status: delegation.result_status.clone(),
             result_summary: delegation
                 .result_summary
@@ -1903,6 +1887,7 @@ impl App {
                 .then(|| old.base_ref.clone())
                 .flatten(),
             provider: old.provider.clone(),
+            mode: old.launch_mode.clone(),
             prompt,
             timeout_ms: None,
             title: Some(old.title.clone()),
@@ -2119,13 +2104,12 @@ impl App {
                     .find(|project| project.id == session.project_id)
                     .map(|project| project.name.clone())
                     .unwrap_or_else(|| session.project_id.clone()),
-                label: session
-                    .title
-                    .clone()
-                    .unwrap_or_else(|| session.branch_name.clone()),
+                label: self.session_label(session),
                 branch_name: session.branch_name.clone(),
                 worktree_path: session.worktree_path.clone(),
                 provider: session.provider.as_str().to_string(),
+                role: session.role.as_str().to_string(),
+                launch_mode: session.launch_mode.clone(),
                 status: session.status.as_str().to_string(),
                 is_origin: session.parent_session_id.is_none(),
             })
@@ -2165,6 +2149,15 @@ fn truncate_summary(text: &str, max_bytes: usize) -> String {
     out
 }
 
+/// One-line contract typed into an orchestrator agent after its first output.
+///
+/// The full role rules live in the `yvo-orchestrate` skill and AGENTS.md; this
+/// prompt makes the role explicit for providers that do not load the skill.
+pub(crate) fn orchestrator_contract_prompt() -> String {
+    "You are the orchestrator for this mission. Do not edit, format, stage, commit, or merge files in this worktree. Inspect read-only, decompose the task, write self-contained briefs, delegate every code change with \"$YVO_BIN\" agent delegate (workers launch in build mode by default), wait for results, review child diffs, and report integration recommendations to the user. If a child is blocked, answer it. If integration requires a human, ask the user instead of editing the parent worktree."
+        .to_string()
+}
+
 /// Environment variables injected into agent PTYs so the `yvo` CLI can talk
 /// back to the running TUI.
 pub(crate) fn agent_control_env(paths: &YvoPaths, session: &AgentSession) -> Vec<(String, String)> {
@@ -2196,7 +2189,15 @@ pub(crate) fn agent_control_env(paths: &YvoPaths, session: &AgentSession) -> Vec
                 .clone()
                 .unwrap_or_else(|| session.branch_name.clone()),
         ),
+        (
+            "YVO_AGENT_ROLE".to_string(),
+            session.role.as_str().to_string(),
+        ),
     ];
+    env.push((
+        "YVO_LAUNCH_MODE".to_string(),
+        session.launch_mode.clone().unwrap_or_default(),
+    ));
     if let Some(project_path) = session.project_path.as_deref() {
         env.push(("YVO_PROJECT_PATH".to_string(), project_path.to_string()));
     }

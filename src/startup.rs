@@ -393,6 +393,8 @@ mod tests {
             branch_name: "feature/setup".to_string(),
             worktree_path: worktree.to_string_lossy().to_string(),
             title: None,
+            role: crate::model::AgentRole::Worker,
+            launch_mode: None,
             started_providers: Vec::new(),
             provider_session_ids: Default::default(),
             desired_running: true,

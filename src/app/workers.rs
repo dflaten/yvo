@@ -3404,6 +3404,7 @@ fn create_agent_worktree_from_existing_request(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_create_agent_job(
     request: CreateAgentRequest,
     paths: YvoPaths,
@@ -3411,6 +3412,7 @@ pub(crate) fn run_create_agent_job(
     sessions: Vec<AgentSession>,
     worker_tx: Sender<WorkerEvent>,
     term_size: (u16, u16),
+    role: crate::model::AgentRole,
 ) {
     let source_pr = match &request {
         CreateAgentRequest::PullRequest {
@@ -3434,6 +3436,16 @@ pub(crate) fn run_create_agent_job(
             base_ref: base_branch.clone(),
             head_repo: String::new(),
         }),
+        _ => None,
+    };
+    // A forked worker keeps the source session's launch profile. Orchestrator
+    // forks use the configured orchestrator profile instead.
+    let fork_source_launch_mode = match &request {
+        CreateAgentRequest::ForkSession { source_session, .. }
+            if !source_session.role.is_orchestrator() =>
+        {
+            source_session.launch_mode.clone()
+        }
         _ => None,
     };
     let (
@@ -3980,6 +3992,18 @@ pub(crate) fn run_create_agent_job(
         ));
     }
     let provider_cfg = provider_config(&config, &provider);
+    let launch_mode = if role.is_orchestrator() {
+        resolve_delegation_launch_mode(
+            provider.as_str(),
+            &provider_cfg,
+            None,
+            &config.orchestration.orchestrator_mode,
+        )
+        .ok()
+        .flatten()
+    } else {
+        fork_source_launch_mode.clone()
+    };
     let effective_launch_with_resume =
         launch_with_resume && provider_cfg.resume_args_for(None).is_some();
     let fork_provider_session = fork_provider_session_id
@@ -4008,6 +4032,8 @@ pub(crate) fn run_create_agent_job(
         branch_name,
         worktree_path: worktree_path.to_string_lossy().to_string(),
         title,
+        role,
+        launch_mode: launch_mode.clone(),
         started_providers,
         provider_session_ids: Default::default(),
         desired_running: true,
@@ -4145,7 +4171,9 @@ pub(crate) fn run_create_agent_job(
             startup_result,
             request_id: None,
             focus_on_ready: true,
-            handoff_prompt: None,
+            handoff_prompt: role
+                .is_orchestrator()
+                .then(super::control::orchestrator_contract_prompt),
             project_added: false,
             delegation_id: None,
         },
@@ -4536,8 +4564,12 @@ pub(crate) fn run_agent_launch_job(request: AgentLaunchRequest, worker_tx: Sende
 }
 
 fn launch_args_for_request(request: &AgentLaunchRequest) -> Vec<String> {
+    let mode = request.session.launch_mode.as_deref();
     if request.fork_provider_session {
         let mut args = request.provider_config.args.clone();
+        if let Some(mode_args) = request.provider_config.launch_mode_args(mode) {
+            args.extend(mode_args.iter().cloned());
+        }
         args.extend(
             request
                 .provider_config
@@ -4546,12 +4578,11 @@ fn launch_args_for_request(request: &AgentLaunchRequest) -> Vec<String> {
         );
         return args;
     }
-    request
-        .provider_config
-        .interactive_args_with_provider_session_id(
-            request.resume,
-            request.provider_session_id.as_deref(),
-        )
+    request.provider_config.interactive_args_with_mode(
+        request.resume,
+        request.provider_session_id.as_deref(),
+        mode,
+    )
 }
 
 pub(crate) fn browser_entries(dir: &Path) -> Vec<BrowserEntry> {
@@ -5299,6 +5330,19 @@ pub(crate) fn run_split_out_prepare_job(
         );
         return;
     }
+    let provider_cfg = provider_config(&config, &provider);
+    let launch_mode = match resolve_delegation_launch_mode(
+        provider.as_str(),
+        &provider_cfg,
+        params.mode.as_deref(),
+        &config.orchestration.delegated_agent_mode,
+    ) {
+        Ok(mode) => mode,
+        Err(message) => {
+            send_split_out_failure(&worker_tx, &request_id, "unknown_launch_mode", message);
+            return;
+        }
+    };
 
     let prompt = params
         .prompt
@@ -5335,8 +5379,52 @@ pub(crate) fn run_split_out_prepare_job(
             brief_path,
             name: Some(name),
             provider: Some(provider),
+            launch_mode,
         }),
     });
+}
+
+/// Resolve a delegated worker's launch mode.
+///
+/// An explicit `--mode` must name a configured profile. The configured default
+/// is best-effort: providers without that profile launch with plain args so
+/// custom providers keep working. `none` and empty strings disable mode args.
+fn resolve_delegation_launch_mode(
+    provider_name: &str,
+    provider_cfg: &ProviderCommandConfig,
+    requested: Option<&str>,
+    default_mode: &str,
+) -> std::result::Result<Option<String>, String> {
+    let requested = requested.map(str::trim).filter(|mode| !mode.is_empty());
+    if let Some(mode) = requested {
+        if mode.eq_ignore_ascii_case("none") {
+            return Ok(None);
+        }
+        if !provider_cfg.has_launch_mode(mode) {
+            let available = provider_cfg.launch_mode_names();
+            let available = if available.is_empty() {
+                "none configured".to_string()
+            } else {
+                available.join(", ")
+            };
+            return Err(format!(
+                "Launch mode \"{mode}\" is not configured for provider \"{provider_name}\". Available modes: {available}. Set [providers.{provider_name}.launch_modes] or use --mode none."
+            ));
+        }
+        return Ok(Some(mode.to_ascii_lowercase()));
+    }
+    let default_mode = default_mode.trim();
+    if default_mode.is_empty() || default_mode.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    if provider_cfg.has_launch_mode(default_mode) {
+        Ok(Some(default_mode.to_ascii_lowercase()))
+    } else {
+        logger::warn(&format!(
+            "provider \"{provider_name}\" has no launch mode \"{default_mode}\"; launching with plain args"
+        ));
+        Ok(None)
+    }
 }
 
 fn resolve_delegation_base(
@@ -5746,6 +5834,7 @@ pub(crate) fn run_split_out_create_job(
         base_ref,
         base_label,
         provider,
+        launch_mode,
         handoff_prompt,
         project_added,
         ..
@@ -5840,6 +5929,8 @@ pub(crate) fn run_split_out_create_job(
         branch_name: branch_name.clone(),
         worktree_path: worktree_path.to_string_lossy().to_string(),
         title: None,
+        role: crate::model::AgentRole::Worker,
+        launch_mode,
         started_providers: Vec::new(),
         provider_session_ids: Default::default(),
         desired_running: true,
@@ -6020,6 +6111,8 @@ mod tests {
             branch_name: "agent-branch".to_string(),
             worktree_path: worktree.to_string_lossy().to_string(),
             title: None,
+            role: crate::model::AgentRole::Worker,
+            launch_mode: None,
             started_providers: Vec::new(),
             provider_session_ids: Default::default(),
             desired_running: true,
@@ -6173,6 +6266,7 @@ mod tests {
             base_label: Some("parent".to_string()),
             requested_name: Some("child-branch".to_string()),
             provider: None,
+            launch_mode: None,
             state: DelegationState::Completed,
             state_reason: None,
             result_id: None,
@@ -6367,6 +6461,7 @@ mod tests {
                 base_ref: Some("main".to_string()),
                 base_label: "main".to_string(),
                 provider: ProviderKind::from_str("fake"),
+                launch_mode: None,
                 handoff_prompt: Some("do the work".to_string()),
                 project_added: true,
             },
@@ -6572,6 +6667,7 @@ mod tests {
             Vec::new(),
             worker_tx,
             (80, 24),
+            crate::model::AgentRole::Worker,
         );
 
         loop {
@@ -6590,6 +6686,65 @@ mod tests {
                             assert!(
                                 status_message.contains("Created opencode scratch agent \"Notes\"")
                             );
+                        }
+                        _ => panic!("expected create launch"),
+                    }
+                    break;
+                }
+                WorkerEvent::CreateAgentProgress(_) => {}
+                _ => panic!("expected agent launch ready event"),
+            }
+        }
+    }
+
+    #[test]
+    fn orchestrator_create_job_sets_role_mode_and_contract_prompt() {
+        let tmp = tempdir().expect("tempdir");
+        let paths = test_paths(tmp.path());
+        let mut project = test_project(tmp.path());
+        project.id = SCRATCH_PROJECT_ID.to_string();
+        project.name = SCRATCH_PROJECT_NAME.to_string();
+        project.path = paths.scratch_root().to_string_lossy().to_string();
+        project.default_provider = ProviderKind::from_str("opencode");
+        let mut config = Config::default();
+        config.orchestration.orchestrator_mode = "plan".to_string();
+        config
+            .providers
+            .commands
+            .get_mut("opencode")
+            .expect("opencode provider")
+            .command = "true".to_string();
+        let (worker_tx, worker_rx) = mpsc::channel();
+
+        run_create_agent_job(
+            CreateAgentRequest::Scratch {
+                project,
+                custom_name: Some("add-address-field".to_string()),
+            },
+            paths,
+            config,
+            Vec::new(),
+            worker_tx,
+            (80, 24),
+            crate::model::AgentRole::Orchestrator,
+        );
+
+        loop {
+            match worker_rx.recv().expect("worker event") {
+                WorkerEvent::AgentLaunchReady(data) => {
+                    let session = &data.request.session;
+                    assert!(session.role.is_orchestrator());
+                    assert_eq!(session.launch_mode.as_deref(), Some("plan"));
+                    assert!(
+                        data.request
+                            .env
+                            .contains(&("YVO_AGENT_ROLE".to_string(), "orchestrator".to_string()))
+                    );
+                    match &data.request.kind {
+                        AgentLaunchKind::Create { handoff_prompt, .. } => {
+                            let prompt = handoff_prompt.as_deref().expect("contract prompt");
+                            assert!(prompt.contains("You are the orchestrator"));
+                            assert!(prompt.contains("Do not edit"));
                         }
                         _ => panic!("expected create launch"),
                     }
@@ -6857,6 +7012,7 @@ mod tests {
         source_session.provider = ProviderKind::from_str("opencode");
         source_session.branch_name = "source-agent".to_string();
         source_session.title = Some("Source agent".to_string());
+        source_session.launch_mode = Some("build".to_string());
         source_session
             .provider_session_ids
             .insert("opencode".to_string(), "ses_source".to_string());
@@ -6881,6 +7037,7 @@ mod tests {
             vec![source_session],
             worker_tx,
             (80, 24),
+            crate::model::AgentRole::Worker,
         );
 
         loop {
@@ -6892,9 +7049,10 @@ mod tests {
                         Some("ses_source")
                     );
                     assert_eq!(data.request.session.title, None);
+                    assert_eq!(data.request.session.launch_mode.as_deref(), Some("build"));
                     assert_eq!(
                         launch_args_for_request(&data.request),
-                        ["--session", "ses_source", "--fork"]
+                        ["--agent", "build", "--session", "ses_source", "--fork"]
                     );
                     break;
                 }
@@ -6963,6 +7121,8 @@ mod tests {
             branch_name: "agent-branch".to_string(),
             worktree_path: tmp.path().join("source").to_string_lossy().to_string(),
             title: None,
+            role: crate::model::AgentRole::Worker,
+            launch_mode: None,
             started_providers: Vec::new(),
             provider_session_ids: Default::default(),
             desired_running: false,
@@ -6987,6 +7147,7 @@ mod tests {
             vec![source_session],
             worker_tx,
             (80, 24),
+            crate::model::AgentRole::Worker,
         );
 
         match worker_rx.recv().expect("worker event") {
@@ -7037,6 +7198,7 @@ mod tests {
             Vec::new(),
             worker_tx,
             (80, 24),
+            crate::model::AgentRole::Worker,
         );
 
         match worker_rx.recv().expect("worker event") {
@@ -7118,6 +7280,7 @@ mod tests {
             Vec::new(),
             worker_tx,
             (80, 24),
+            crate::model::AgentRole::Worker,
         );
 
         let mut failure = None;
@@ -7377,6 +7540,85 @@ JSON"#,
         assert!(!looks_like_missing_pr(
             "HTTP 401: Bad credentials (https://api.github.com/graphql)"
         ));
+    }
+
+    #[test]
+    fn delegation_launch_mode_defaults_to_build_when_configured() {
+        let cfg = ProviderCommandConfig {
+            command: "opencode".to_string(),
+            launch_modes: crate::config::ProvidersConfig::default()
+                .get("opencode")
+                .expect("opencode")
+                .launch_modes
+                .clone(),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            resolve_delegation_launch_mode("opencode", &cfg, None, "build").unwrap(),
+            Some("build".to_string())
+        );
+    }
+
+    #[test]
+    fn delegation_launch_mode_requires_explicit_modes_to_exist() {
+        let cfg = ProviderCommandConfig {
+            command: "custom".to_string(),
+            launch_modes: std::collections::BTreeMap::from([(
+                "build".to_string(),
+                vec!["--build".to_string()],
+            )]),
+            ..Default::default()
+        };
+
+        let error =
+            resolve_delegation_launch_mode("custom", &cfg, Some("plan"), "build").unwrap_err();
+        assert!(error.contains("Launch mode \"plan\" is not configured"));
+        assert!(error.contains("build"));
+        assert_eq!(
+            resolve_delegation_launch_mode("custom", &cfg, Some("none"), "build").unwrap(),
+            None
+        );
+        assert_eq!(
+            resolve_delegation_launch_mode("custom", &cfg, None, "missing").unwrap(),
+            None,
+            "a missing configured default falls back to plain args"
+        );
+    }
+
+    #[test]
+    fn launch_args_apply_the_session_launch_mode() {
+        let tmp = tempdir().expect("tempdir");
+        let mut session = test_session(tmp.path());
+        session.launch_mode = Some("build".to_string());
+        let request = AgentLaunchRequest {
+            session,
+            provider_config: ProviderCommandConfig {
+                command: "opencode".to_string(),
+                args: vec!["--model".to_string(), "m".to_string()],
+                launch_modes: std::collections::BTreeMap::from([(
+                    "build".to_string(),
+                    vec!["--agent".to_string(), "build".to_string()],
+                )]),
+                ..Default::default()
+            },
+            provider_session_id: None,
+            resume: false,
+            fork_provider_session: false,
+            pty_size: (24, 80),
+            scrollback_lines: 1_000,
+            env: Vec::new(),
+            source_pr: None,
+            kind: AgentLaunchKind::Reconnect {
+                status_message: "reconnect".to_string(),
+                focus: true,
+            },
+        };
+
+        assert_eq!(
+            launch_args_for_request(&request),
+            ["--model", "m", "--agent", "build"]
+        );
     }
 
     #[test]

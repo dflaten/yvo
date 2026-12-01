@@ -157,6 +157,13 @@ pub struct OrchestrationConfig {
     pub max_total_descendants_per_mission: usize,
     pub same_repo_default_base: String,
     pub cross_repo_default_base: String,
+    /// Provider launch profile for delegated workers. Empty or `"none"`
+    /// launches with plain provider args.
+    pub delegated_agent_mode: String,
+    /// Optional provider launch profile for orchestrator agents. Empty by
+    /// default because most providers' plan/read-only modes also block the
+    /// shell command that delegates work.
+    pub orchestrator_mode: String,
     pub allow_parent_snapshot: bool,
     pub allow_agent_integration: bool,
     pub wait_default_timeout_secs: usize,
@@ -176,6 +183,8 @@ impl Default for OrchestrationConfig {
             max_total_descendants_per_mission: 24,
             same_repo_default_base: "parent-head".to_string(),
             cross_repo_default_base: "leading".to_string(),
+            delegated_agent_mode: "build".to_string(),
+            orchestrator_mode: String::new(),
             allow_parent_snapshot: true,
             allow_agent_integration: false,
             wait_default_timeout_secs: 100,
@@ -231,6 +240,10 @@ pub enum OneshotOutput {
 pub struct ProviderCommandConfig {
     pub command: String,
     pub args: Vec<String>,
+    /// Named launch profiles. Mode args are appended after `args` and before
+    /// resume/fork args. yvo uses `[orchestration] delegated_agent_mode` for
+    /// delegated workers and `orchestrator_mode` for orchestrator sessions.
+    pub launch_modes: BTreeMap<String, Vec<String>>,
     pub resume_args: Option<Vec<String>>,
     pub fork_args: Option<Vec<String>>,
     pub resume_wait_timeout_ms: Option<u64>,
@@ -447,6 +460,7 @@ impl Default for ProviderCommandConfig {
         Self {
             command: String::new(),
             args: Vec::new(),
+            launch_modes: BTreeMap::new(),
             resume_args: None,
             fork_args: None,
             resume_wait_timeout_ms: None,
@@ -460,16 +474,59 @@ impl Default for ProviderCommandConfig {
 }
 
 impl ProviderCommandConfig {
-    pub fn interactive_args_with_provider_session_id(
+    /// Build interactive args for an optional launch mode.
+    ///
+    /// Composition order is `args` → mode args → resume args. Keeping mode
+    /// args before resume args lets provider subcommands (`codex resume`,
+    /// `opencode --session`) stay in their expected position while still
+    /// applying the selected profile.
+    pub fn interactive_args_with_mode(
         &self,
         resume_session: bool,
         provider_session_id: Option<&str>,
+        mode: Option<&str>,
     ) -> Vec<String> {
         let mut args = self.args.clone();
+        if let Some(mode_args) = self.launch_mode_args(mode) {
+            args.extend(mode_args.iter().cloned());
+        }
         if resume_session && let Some(resume_args) = self.resume_args_for(provider_session_id) {
             args.extend(resume_args);
         }
         args
+    }
+
+    /// Args configured for a named launch mode. `None` or `"none"` disables
+    /// mode args. Unknown names return `None`; callers that need strict
+    /// validation check [`Self::has_launch_mode`] first.
+    pub fn launch_mode_args(&self, mode: Option<&str>) -> Option<&[String]> {
+        let mode = mode?.trim();
+        if mode.is_empty() || mode.eq_ignore_ascii_case("none") {
+            return None;
+        }
+        self.configured_launch_mode(mode).map(Vec::as_slice)
+    }
+
+    fn configured_launch_mode(&self, mode: &str) -> Option<&Vec<String>> {
+        self.launch_modes
+            .get(&mode.to_ascii_lowercase())
+            .or_else(|| {
+                self.launch_modes
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(mode))
+                    .map(|(_, args)| args)
+            })
+    }
+
+    pub fn has_launch_mode(&self, mode: &str) -> bool {
+        let mode = mode.trim();
+        !mode.is_empty()
+            && !mode.eq_ignore_ascii_case("none")
+            && self.configured_launch_mode(mode).is_some()
+    }
+
+    pub fn launch_mode_names(&self) -> Vec<&str> {
+        self.launch_modes.keys().map(String::as_str).collect()
     }
 
     pub fn resume_args_for(&self, provider_session_id: Option<&str>) -> Option<Vec<String>> {
@@ -604,6 +661,15 @@ impl ProvidersConfig {
                     entry.insert(config);
                 }
                 indexmap::map::Entry::Occupied(mut entry) => {
+                    // Only backfill stock profiles into a block that still
+                    // looks like the stock command. A customized provider keeps
+                    // whatever mode profiles the user wrote.
+                    if entry.get().launch_modes.is_empty()
+                        && entry.get().command == config.command
+                        && entry.get().args == config.args
+                    {
+                        entry.get_mut().launch_modes = config.launch_modes;
+                    }
                     if entry.get().resume_args.is_none() {
                         entry.get_mut().resume_args = config.resume_args;
                     }
@@ -688,7 +754,8 @@ pub fn ensure_config(paths: &YvoPaths) -> Result<Config> {
     let deprecations_changed = apply_config_deprecations(&mut doc)?;
     let retired_changed = prune_retired_providers(&mut doc);
     let opencode_resume_changed = disable_unsafe_stock_opencode_resume(&mut doc);
-    if deprecations_changed || retired_changed || opencode_resume_changed {
+    let launch_modes_changed = ensure_stock_launch_modes(&mut doc);
+    if deprecations_changed || retired_changed || opencode_resume_changed || launch_modes_changed {
         fs::write(&paths.config_path, doc.to_string())
             .with_context(|| format!("failed to write {}", paths.config_path.display()))?;
     }
@@ -819,6 +886,7 @@ fn retired_stock_gemini() -> ProviderCommandConfig {
     ProviderCommandConfig {
         command: "gemini".to_string(),
         args: Vec::new(),
+        launch_modes: BTreeMap::new(),
         resume_args: Some(vec!["--resume".to_string()]),
         fork_args: None,
         resume_wait_timeout_ms: None,
@@ -837,6 +905,7 @@ fn unsafe_stock_opencode_resume() -> ProviderCommandConfig {
     ProviderCommandConfig {
         command: "opencode".to_string(),
         args: Vec::new(),
+        launch_modes: BTreeMap::new(),
         resume_args: Some(vec!["--continue".to_string()]),
         fork_args: None,
         resume_wait_timeout_ms: Some(3_000),
@@ -909,6 +978,56 @@ fn prune_retired_providers(doc: &mut DocumentMut) -> bool {
             providers.remove(name);
             changed = true;
         }
+    }
+    changed
+}
+
+/// Add the stock `launch_modes` table to existing provider blocks that still
+/// match the stock block. A customized provider block is left untouched so a
+/// user's own args are never rewritten. Returns whether the document changed.
+fn ensure_stock_launch_modes(doc: &mut DocumentMut) -> bool {
+    let Some(providers) = doc.get_mut("providers").and_then(Item::as_table_mut) else {
+        return false;
+    };
+    let mut changed = false;
+    for (name, stock) in default_provider_commands() {
+        if stock.launch_modes.is_empty() {
+            continue;
+        }
+        let Some(table) = providers.get_mut(name).and_then(Item::as_table_mut) else {
+            continue;
+        };
+        if table.contains_key("launch_modes") {
+            continue;
+        }
+        let Some(mut parsed) = provider_table_config(table) else {
+            continue;
+        };
+        let mut stock_without_modes = stock.clone();
+        stock_without_modes.launch_modes.clear();
+        parsed.launch_modes.clear();
+        let Some(canonical) = canonical_stock_config(&stock_without_modes) else {
+            continue;
+        };
+        if parsed != canonical {
+            continue;
+        }
+        let mut modes = Table::new();
+        for (mode, args) in &stock.launch_modes {
+            let mut array = Array::new();
+            for arg in args {
+                array.push(arg.as_str());
+            }
+            modes[mode] = toml_edit::value(array);
+        }
+        modes.decor_mut().set_prefix(
+            "# Named launch profiles. Yvo appends the selected profile's args after\n\
+             # `args` and before resume/fork args. `[orchestration] delegated_agent_mode`\n\
+             # chooses the default for delegated workers; `orchestrator_mode` optionally\n\
+             # chooses one for orchestrator agents. Use \"none\" to launch with plain args.\n",
+        );
+        table.insert("launch_modes", Item::Table(modes));
+        changed = true;
     }
     changed
 }
@@ -1143,6 +1262,24 @@ fn config_schema(generate_commit_key: &str) -> Vec<ConfigEntry> {
                 "# Base mode for cross-repo delegations: leading or ref.",
             )),
             value_fn: |c| FieldValue::Str(c.orchestration.cross_repo_default_base.clone()),
+        },
+        ConfigEntry::Field {
+            key: "delegated_agent_mode",
+            comment: Some(CommentSource::Static(
+                "# Provider launch mode for delegated workers. \"build\" is appended to the\n\
+                 # provider's args when the provider defines a build profile in\n\
+                 # [providers.<name>.launch_modes]. Use \"none\" to launch with plain args.",
+            )),
+            value_fn: |c| FieldValue::Str(c.orchestration.delegated_agent_mode.clone()),
+        },
+        ConfigEntry::Field {
+            key: "orchestrator_mode",
+            comment: Some(CommentSource::Static(
+                "# Optional provider launch mode for orchestrator agents. Leave empty unless\n\
+                 # the mode still allows shell commands: yvo delegates through the `yvo` CLI.\n\
+                 # Most providers' plan/read-only modes prevent the delegation command.",
+            )),
+            value_fn: |c| FieldValue::Str(c.orchestration.orchestrator_mode.clone()),
         },
         ConfigEntry::Field {
             key: "allow_parent_snapshot",
@@ -1591,6 +1728,18 @@ pub fn save_config(
         "cross_repo_default_base",
         &config.orchestration.cross_repo_default_base,
     );
+    patch_table_str(
+        &mut doc,
+        "orchestration",
+        "delegated_agent_mode",
+        &config.orchestration.delegated_agent_mode,
+    );
+    patch_table_str(
+        &mut doc,
+        "orchestration",
+        "orchestrator_mode",
+        &config.orchestration.orchestrator_mode,
+    );
     patch_table_bool(
         &mut doc,
         "orchestration",
@@ -1926,7 +2075,50 @@ fn patch_providers(doc: &mut DocumentMut, providers: &ProvidersConfig) {
         }
 
         tbl["forward_scroll"] = toml_edit::value(config.forward_scroll);
+        patch_launch_modes(tbl, &config.launch_modes);
         patch_session_discovery(tbl, config.session_discovery.as_ref());
+    }
+}
+
+fn patch_launch_modes(tbl: &mut Table, modes: &BTreeMap<String, Vec<String>>) {
+    if modes.is_empty() {
+        tbl.remove("launch_modes");
+        return;
+    }
+    // Convert an inline table to a standard table once, then mutate it in
+    // place so the documentation comment above the table and user comments
+    // inside it survive subsequent saves.
+    if !tbl.get("launch_modes").is_some_and(|item| item.is_table()) {
+        tbl.remove("launch_modes");
+    }
+    let table = tbl
+        .entry("launch_modes")
+        .or_insert_with(|| Item::Table(Table::new()))
+        .as_table_mut()
+        .expect("launch_modes must be a table");
+    let stale: Vec<String> = table
+        .iter()
+        .map(|(mode, _)| mode.to_string())
+        .filter(|mode| !modes.contains_key(mode))
+        .collect();
+    for mode in stale {
+        table.remove(&mode);
+    }
+    for (mode, args) in modes {
+        if let Some(value) = table.get_mut(mode).and_then(Item::as_value_mut)
+            && let Some(existing) = value.as_array_mut()
+        {
+            existing.clear();
+            for arg in args {
+                existing.push(arg.as_str());
+            }
+            continue;
+        }
+        let mut array = Array::new();
+        for arg in args {
+            array.push(arg.as_str());
+        }
+        table[mode] = toml_edit::value(array);
     }
 }
 
@@ -2268,6 +2460,29 @@ fn default_terminal_args() -> Vec<String> {
     vec!["-l".to_string()]
 }
 
+/// Whether a launch mode name is syntactically valid. `none` is reserved for
+/// "use plain provider args".
+pub fn is_valid_launch_mode_name(mode: &str) -> bool {
+    let mode = mode.trim();
+    mode.eq_ignore_ascii_case("none")
+        || (!mode.is_empty()
+            && mode
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'))
+}
+
+fn provider_launch_modes(entries: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
+    entries
+        .iter()
+        .map(|(name, args)| {
+            (
+                (*name).to_string(),
+                args.iter().map(|arg| (*arg).to_string()).collect(),
+            )
+        })
+        .collect()
+}
+
 fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 4] {
     [
         (
@@ -2275,6 +2490,10 @@ fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 4] {
             ProviderCommandConfig {
                 command: "claude".to_string(),
                 args: Vec::new(),
+                launch_modes: provider_launch_modes(&[
+                    ("build", &[]),
+                    ("plan", &["--permission-mode", "plan"]),
+                ]),
                 resume_args: Some(vec!["--continue".to_string()]),
                 fork_args: None,
                 resume_wait_timeout_ms: None,
@@ -2298,6 +2517,18 @@ fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 4] {
             ProviderCommandConfig {
                 command: "codex".to_string(),
                 args: Vec::new(),
+                launch_modes: provider_launch_modes(&[
+                    (
+                        "build",
+                        &[
+                            "--sandbox",
+                            "workspace-write",
+                            "--ask-for-approval",
+                            "never",
+                        ],
+                    ),
+                    ("plan", &["--sandbox", "read-only"]),
+                ]),
                 resume_args: Some(vec!["resume".to_string(), "--last".to_string()]),
                 fork_args: None,
                 resume_wait_timeout_ms: None,
@@ -2323,6 +2554,7 @@ fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 4] {
             ProviderCommandConfig {
                 command: "copilot".to_string(),
                 args: Vec::new(),
+                launch_modes: provider_launch_modes(&[("build", &[]), ("plan", &[])]),
                 // Copilot's --continue resumes the most recent session
                 // globally, not scoped to the current working directory.
                 // Unlike claude/codex, there is no flag to limit resume to the
@@ -2348,6 +2580,10 @@ fn stock_opencode() -> ProviderCommandConfig {
     ProviderCommandConfig {
         command: "opencode".to_string(),
         args: Vec::new(),
+        launch_modes: provider_launch_modes(&[
+            ("build", &["--agent", "build"]),
+            ("plan", &["--agent", "plan"]),
+        ]),
         resume_args: Some(vec![
             "--session".to_string(),
             "{provider_session_id}".to_string(),
@@ -2572,11 +2808,44 @@ fn render_provider_config(out: &mut String, name: &str, config: &ProviderCommand
          # own scrollback buffer (e.g. opencode).\n",
     );
     out.push_str(&format!("forward_scroll = {}\n", config.forward_scroll));
+    if !config.launch_modes.is_empty() {
+        out.push('\n');
+        render_launch_modes_config(out, name, &config.launch_modes);
+    }
     if let Some(discovery) = &config.session_discovery {
         out.push('\n');
         render_session_discovery_config(out, name, discovery);
     }
     out.push('\n');
+}
+
+fn render_launch_modes_config(out: &mut String, name: &str, modes: &BTreeMap<String, Vec<String>>) {
+    out.push_str(
+        "# Named launch profiles. Yvo appends the selected profile's args after\n\
+         # `args` and before resume/fork args. `[orchestration] delegated_agent_mode`\n\
+         # chooses the default for delegated workers; `orchestrator_mode` optionally\n\
+         # chooses one for orchestrator agents. Use \"none\" to launch with plain args.\n",
+    );
+    out.push_str(&format!("[providers.{name}.launch_modes]\n"));
+    for (mode, args) in modes {
+        out.push_str(&format!(
+            "{} = {}\n",
+            render_toml_key(mode),
+            render_string_list(args)
+        ));
+    }
+}
+
+fn render_toml_key(key: &str) -> String {
+    if !key.is_empty()
+        && key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+    {
+        key.to_string()
+    } else {
+        format!("\"{}\"", escape_toml_string(key))
+    }
 }
 
 fn render_session_discovery_config(
@@ -3705,6 +3974,7 @@ dangerous = true
         let cfg = ProviderCommandConfig {
             command: "example".to_string(),
             args: vec!["--interactive".to_string()],
+            launch_modes: Default::default(),
             resume_args: Some(vec!["--resume".to_string(), "--last".to_string()]),
             fork_args: None,
             resume_wait_timeout_ms: Some(2_000),
@@ -3715,17 +3985,18 @@ dangerous = true
             session_discovery: None,
         };
         assert_eq!(
-            cfg.interactive_args_with_provider_session_id(false, None),
+            cfg.interactive_args_with_mode(false, None, None),
             ["--interactive"]
         );
         assert_eq!(
-            cfg.interactive_args_with_provider_session_id(true, None),
+            cfg.interactive_args_with_mode(true, None, None),
             ["--interactive", "--resume", "--last"]
         );
 
         let unsupported = ProviderCommandConfig {
             command: "example".to_string(),
             args: vec!["--interactive".to_string()],
+            launch_modes: Default::default(),
             resume_args: None,
             fork_args: None,
             resume_wait_timeout_ms: None,
@@ -3736,7 +4007,7 @@ dangerous = true
             session_discovery: None,
         };
         assert_eq!(
-            unsupported.interactive_args_with_provider_session_id(true, None),
+            unsupported.interactive_args_with_mode(true, None, None),
             ["--interactive"]
         );
         assert!(!unsupported.supports_session_resume());
@@ -3747,6 +4018,7 @@ dangerous = true
         let cfg = ProviderCommandConfig {
             command: "example".to_string(),
             args: Vec::new(),
+            launch_modes: Default::default(),
             resume_args: Some(vec![
                 "--session".to_string(),
                 "{provider_session_id}".to_string(),
@@ -3760,7 +4032,7 @@ dangerous = true
             Some(vec!["--session".to_string(), "ses_123".to_string()])
         );
         assert_eq!(
-            cfg.interactive_args_with_provider_session_id(true, Some("ses_123")),
+            cfg.interactive_args_with_mode(true, Some("ses_123"), None),
             vec!["--session".to_string(), "ses_123".to_string()]
         );
     }
@@ -3851,6 +4123,7 @@ dangerous = true
                 ProviderCommandConfig {
                     command: "claude".to_string(),
                     args: Vec::new(),
+                    launch_modes: Default::default(),
                     resume_args: None,
                     fork_args: None,
                     resume_wait_timeout_ms: None,
@@ -3882,6 +4155,7 @@ dangerous = true
                 ProviderCommandConfig {
                     command: "claude".to_string(),
                     args: Vec::new(),
+                    launch_modes: Default::default(),
                     resume_args: Some(Vec::new()),
                     fork_args: None,
                     resume_wait_timeout_ms: None,
@@ -3967,7 +4241,7 @@ dangerous = true
         assert_eq!(provider.resume_args, None);
         assert_eq!(provider.resume_wait_timeout_ms, None);
         assert_eq!(
-            provider.interactive_args_with_provider_session_id(true, None),
+            provider.interactive_args_with_mode(true, None, None),
             ["chat"]
         );
     }
@@ -4335,6 +4609,7 @@ strategy = "none"
                 ProviderCommandConfig {
                     command: "claude".to_string(),
                     args: Vec::new(),
+                    launch_modes: Default::default(),
                     resume_args: Some(vec!["--continue".to_string()]),
                     fork_args: None,
                     resume_wait_timeout_ms: None,
@@ -5017,5 +5292,221 @@ session_discovery = { strategy = "json", roots = ["/tmp/sessions"] }
         assert!(rendered.contains("[env]"));
         assert!(rendered.contains("# EDITOR = \"true\""));
         assert!(rendered.contains("# API_KEY = \"${FOOBAR_API_KEY}\""));
+    }
+
+    #[test]
+    fn stock_providers_define_build_launch_modes() {
+        let config = Config::default();
+        let opencode = config.providers.get("opencode").expect("opencode");
+        assert_eq!(
+            opencode
+                .launch_mode_args(Some("build"))
+                .map(|args| args.to_vec()),
+            Some(vec!["--agent".to_string(), "build".to_string()])
+        );
+        assert_eq!(
+            opencode
+                .launch_mode_args(Some("plan"))
+                .map(|args| args.to_vec()),
+            Some(vec!["--agent".to_string(), "plan".to_string()])
+        );
+        assert!(
+            config
+                .providers
+                .get("claude")
+                .unwrap()
+                .has_launch_mode("plan")
+        );
+        assert!(
+            config
+                .providers
+                .get("codex")
+                .unwrap()
+                .has_launch_mode("build")
+        );
+    }
+
+    #[test]
+    fn delegated_agent_mode_defaults_to_build() {
+        assert_eq!(
+            Config::default().orchestration.delegated_agent_mode,
+            "build"
+        );
+        assert!(Config::default().orchestration.orchestrator_mode.is_empty());
+    }
+
+    #[test]
+    fn launch_mode_args_compose_between_base_and_resume_args() {
+        let cfg = ProviderCommandConfig {
+            command: "example".to_string(),
+            args: vec!["--model".to_string(), "m".to_string()],
+            launch_modes: provider_launch_modes(&[("build", &["--mode", "build"])]),
+            resume_args: Some(vec!["--resume".to_string()]),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            cfg.interactive_args_with_mode(false, None, Some("build")),
+            ["--model", "m", "--mode", "build"]
+        );
+        assert_eq!(
+            cfg.interactive_args_with_mode(true, None, Some("build")),
+            ["--model", "m", "--mode", "build", "--resume"]
+        );
+        assert_eq!(
+            cfg.interactive_args_with_mode(true, None, Some("none")),
+            ["--model", "m", "--resume"]
+        );
+        assert_eq!(
+            cfg.interactive_args_with_mode(false, None, Some("missing")),
+            ["--model", "m"]
+        );
+    }
+
+    #[test]
+    fn launch_mode_names_are_validated() {
+        assert!(is_valid_launch_mode_name("build"));
+        assert!(is_valid_launch_mode_name("read_only"));
+        assert!(is_valid_launch_mode_name("none"));
+        assert!(!is_valid_launch_mode_name(""));
+        assert!(!is_valid_launch_mode_name("build mode"));
+        assert!(!is_valid_launch_mode_name("build/plan"));
+    }
+
+    #[test]
+    fn rendered_provider_config_includes_launch_modes() {
+        let mut rendered = String::new();
+        render_provider_config(&mut rendered, "opencode", &stock_opencode());
+
+        assert!(rendered.contains("[providers.opencode.launch_modes]"));
+        assert!(rendered.contains("build = [\"--agent\", \"build\"]"));
+        assert!(rendered.contains("plan = [\"--agent\", \"plan\"]"));
+    }
+
+    #[test]
+    fn ensure_config_writes_stock_launch_modes_to_an_existing_provider() {
+        use tempfile::tempdir;
+        let tmp = tempdir().expect("tempdir");
+        let paths = YvoPaths {
+            config_path: tmp.path().join("config.toml"),
+            sessions_db_path: tmp.path().join("sessions.sqlite3"),
+            worktrees_root: tmp.path().join("worktrees"),
+            control_socket_path: tmp.path().to_path_buf().join("yvo.sock"),
+            lock_path: tmp.path().join("yvo.lock"),
+            root: tmp.path().to_path_buf(),
+        };
+        let mut stock = stock_opencode();
+        stock.launch_modes.clear();
+        let mut rendered = String::new();
+        render_provider_config(&mut rendered, "opencode", &stock);
+        std::fs::write(&paths.config_path, rendered).expect("seed provider");
+
+        ensure_config(&paths).expect("load config");
+
+        let saved = std::fs::read_to_string(&paths.config_path).expect("read config");
+        assert!(saved.contains("# Named launch profiles."));
+        assert!(saved.contains("[providers.opencode.launch_modes]"));
+        assert!(saved.contains("build = [\"--agent\", \"build\"]"));
+    }
+
+    #[test]
+    fn ensure_stock_launch_modes_backfills_an_untouched_provider() {
+        let mut rendered = String::new();
+        render_provider_config(&mut rendered, "opencode", &stock_opencode());
+        let mut doc: DocumentMut = rendered.parse().expect("parse provider");
+        doc["providers"]["opencode"]
+            .as_table_mut()
+            .expect("opencode table")
+            .remove("launch_modes");
+
+        assert!(ensure_stock_launch_modes(&mut doc));
+        assert!(doc["providers"]["opencode"]["launch_modes"].is_table());
+    }
+
+    #[test]
+    fn ensure_stock_launch_modes_leaves_a_customized_provider_alone() {
+        let mut doc: DocumentMut = r#"
+            [providers.opencode]
+            command = "opencode"
+            args = ["--custom"]
+        "#
+        .parse()
+        .expect("parse custom provider");
+
+        assert!(!ensure_stock_launch_modes(&mut doc));
+        assert!(doc["providers"]["opencode"].get("launch_modes").is_none());
+    }
+
+    #[test]
+    fn render_launch_modes_quotes_non_bare_keys() {
+        let modes = BTreeMap::from([("read only".to_string(), vec!["--read".to_string()])]);
+        let mut rendered = String::new();
+        render_launch_modes_config(&mut rendered, "example", &modes);
+
+        assert!(rendered.contains("\"read only\" = [\"--read\"]"));
+    }
+
+    #[test]
+    fn patch_providers_preserves_launch_mode_comments() {
+        let mut doc: DocumentMut = r#"
+            [providers.example]
+            command = "example"
+            args = []
+
+            # This comment documents the launch profiles.
+            [providers.example.launch_modes]
+            # Keep the build note.
+            build = ["--old"]
+        "#
+        .parse()
+        .expect("parse provider");
+
+        let mut providers = ProvidersConfig::default();
+        providers.commands.insert(
+            "example".to_string(),
+            ProviderCommandConfig {
+                command: "example".to_string(),
+                launch_modes: provider_launch_modes(&[("build", &["--new"])]),
+                ..Default::default()
+            },
+        );
+        patch_providers(&mut doc, &providers);
+
+        let rendered = doc.to_string();
+        assert!(rendered.contains("# This comment documents the launch profiles."));
+        assert!(rendered.contains("# Keep the build note."));
+        assert!(rendered.contains("--new"));
+        assert!(!rendered.contains("--old"));
+    }
+
+    #[test]
+    fn patch_providers_removes_stale_launch_mode_keys() {
+        let mut doc: DocumentMut = r#"
+            [providers.example]
+            command = "example"
+            args = []
+
+            [providers.example.launch_modes]
+            old = ["--old"]
+        "#
+        .parse()
+        .expect("parse provider");
+
+        let mut providers = ProvidersConfig::default();
+        providers.commands.insert(
+            "example".to_string(),
+            ProviderCommandConfig {
+                command: "example".to_string(),
+                launch_modes: provider_launch_modes(&[("build", &["--build"])]),
+                ..Default::default()
+            },
+        );
+        patch_providers(&mut doc, &providers);
+
+        let table = doc["providers"]["example"]["launch_modes"]
+            .as_table()
+            .expect("launch_modes table");
+        assert!(table.get("build").is_some());
+        assert!(table.get("old").is_none());
     }
 }

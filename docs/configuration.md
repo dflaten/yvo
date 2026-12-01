@@ -75,6 +75,8 @@ max_active_descendants_per_mission = 8
 max_total_descendants_per_mission = 24
 same_repo_default_base = "parent-head"
 cross_repo_default_base = "leading"
+delegated_agent_mode = "build"
+orchestrator_mode = ""
 allow_parent_snapshot = true
 allow_agent_integration = false
 wait_default_timeout_secs = 100
@@ -87,10 +89,28 @@ result_max_bytes = 262144
   parent's HEAD, the project leading branch, or a working-tree snapshot.
 - `allow_parent_snapshot` permits `--base-mode parent-snapshot`, which captures
   tracked and untracked, non-ignored files in a synthetic baseline commit.
+- `delegated_agent_mode` selects a provider launch profile for delegated workers.
+  It defaults to `build`; use `none` to launch with plain provider args.
+- `orchestrator_mode` optionally selects a launch profile for orchestrator
+  agents. It is empty by default because most providers' plan/read-only modes
+  also block the shell command that delegates work.
 - `allow_agent_integration` is off by default; a human can still run
   `yvo agent integrate` from a terminal or the UI.
 - `wait_default_timeout_secs` should stay below your agent CLI's tool-call
   timeout. A `yvo agent wait` timeout exits 2 and means "poll again".
+
+Launch profiles live on each provider:
+
+```toml
+[providers.opencode.launch_modes]
+build = ["--agent", "build"]
+plan = ["--agent", "plan"]
+```
+
+Yvo appends the selected profile's args after `args` and before resume/fork args.
+Keep mode-defining flags here rather than in `args` so `--mode` can override
+them. An explicit `--mode` must exist for the provider; a missing configured
+default falls back to plain args.
 
 The bundled `skills/yvo-split-out/SKILL.md` and
 `skills/yvo-orchestrate/SKILL.md` teach supported agents when and how to use

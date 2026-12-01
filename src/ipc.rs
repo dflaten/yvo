@@ -294,6 +294,10 @@ pub struct SplitOutParams {
     pub base: Option<String>,
     /// Provider override. Defaults to the target project's default provider.
     pub provider: Option<String>,
+    /// Provider launch mode for the child. Defaults to
+    /// `[orchestration] delegated_agent_mode`. `"none"` disables mode args.
+    #[serde(default)]
+    pub mode: Option<String>,
     /// Optional initial handoff prompt for the child agent.
     pub prompt: Option<String>,
     /// Client-side timeout in milliseconds. Informational for the server.
@@ -358,6 +362,8 @@ pub struct RelatedAgentInfo {
     pub branch_name: String,
     pub worktree_path: String,
     pub provider: String,
+    pub role: String,
+    pub launch_mode: Option<String>,
     pub status: String,
     pub is_origin: bool,
 }
@@ -381,6 +387,7 @@ pub struct DelegationInfo {
     pub depth: u32,
     pub iteration: u32,
     pub provider: Option<String>,
+    pub launch_mode: Option<String>,
     pub result_status: Option<String>,
     pub result_summary: Option<String>,
     pub result_path: Option<String>,

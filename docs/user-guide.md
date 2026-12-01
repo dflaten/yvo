@@ -164,6 +164,22 @@ still works. Same-repo delegations default to the parent's HEAD; use
 start somewhere else. Cross-repo delegations default to the target project's
 leading branch.
 
+Delegated workers launch in the provider's `build` launch profile by default
+when that profile is configured (`[orchestration] delegated_agent_mode = "build"`),
+which keeps a child from inheriting a provider default of plan or read-only mode.
+Custom providers without a build profile fall back to plain provider args. Pass
+`--mode build` to select the profile explicitly, or `--mode none` to launch with
+the provider's plain args. Providers define named profiles in
+`[providers.<name>.launch_modes]`.
+
+Agents created with the **Orchestrator** checkbox coordinate instead of editing:
+they are expected to inspect read-only, delegate every code change to a worker,
+review results, and ask the user to integrate when agent integration is disabled.
+A mission can span repositories, so its **Delegated work** heading and mission
+row use the origin agent's branch name rather than the source project name. Child
+rows still show their own project so multi-repo work stays clear. Scratch
+missions have no repository branch and keep their display title.
+
 Each child gets a durable brief and reports back with `yvo agent finish`. The
 parent can inspect `yvo agent status`, wait with `yvo agent wait`, read results
 with `yvo agent result`, and request another iteration with

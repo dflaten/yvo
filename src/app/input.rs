@@ -4607,7 +4607,10 @@ impl App {
                     }
                     // Take ownership of the prompt to extract the request.
                     let old_prompt = std::mem::replace(&mut self.prompt, PromptState::None);
-                    let PromptState::NameNewAgent { mut request, .. } = old_prompt else {
+                    let PromptState::NameNewAgent {
+                        mut request, role, ..
+                    } = old_prompt
+                    else {
                         unreachable!()
                     };
 
@@ -4623,6 +4626,7 @@ impl App {
                                 request,
                                 branch_name: name,
                                 location,
+                                role,
                                 confirm_selected: false,
                             };
                             return Ok(false);
@@ -4681,14 +4685,15 @@ impl App {
                         }
                     };
                     set_create_agent_request_custom_name(&mut request, name);
-                    self.dispatch_create_agent_request(request, msg)?;
+                    self.dispatch_create_agent_request_with_role(request, msg, role)?;
                 }
                 _ => {
                     if key.code == KeyCode::Char(' ') {
                         let checkbox_focused = matches!(
                             self.prompt,
                             PromptState::NameNewAgent {
-                                focus: NameNewAgentFocus::RandomizedNameCheckbox,
+                                focus: NameNewAgentFocus::OrchestratorCheckbox
+                                    | NameNewAgentFocus::RandomizedNameCheckbox,
                                 ..
                             }
                         );
@@ -5427,8 +5432,18 @@ impl App {
                     contains_point(input, column, row).then_some(PromptMouseTarget::RenameInput)
                 }
             }
-            OverlayMouseLayout::NameNewAgent { input, checkbox } => {
-                if checkbox.is_some_and(|checkbox| contains_point(checkbox.rect, column, row)) {
+            OverlayMouseLayout::NameNewAgent {
+                input,
+                orchestrator_checkbox,
+                checkbox,
+            } => {
+                if orchestrator_checkbox
+                    .is_some_and(|checkbox| contains_point(checkbox.rect, column, row))
+                {
+                    orchestrator_checkbox.map(|checkbox| PromptMouseTarget::Checkbox(checkbox.id))
+                } else if checkbox
+                    .is_some_and(|checkbox| contains_point(checkbox.rect, column, row))
+                {
                     checkbox.map(|checkbox| PromptMouseTarget::Checkbox(checkbox.id))
                 } else {
                     contains_point(input, column, row)
@@ -6369,6 +6384,7 @@ impl App {
         let PromptState::ConfirmUseExistingBranch {
             mut request,
             branch_name,
+            role,
             ..
         } = old_prompt
         else {
@@ -6402,7 +6418,7 @@ impl App {
             | CreateAgentRequest::SplitOut { .. }
             | CreateAgentRequest::Scratch { .. } => unreachable!(),
         };
-        if let Err(e) = self.dispatch_create_agent_request(request, msg) {
+        if let Err(e) = self.dispatch_create_agent_request_with_role(request, msg, role) {
             self.set_error(format!("{e:#}"));
         }
         false
@@ -6444,10 +6460,16 @@ impl App {
     fn focus_next_name_new_agent_control(&mut self, forward: bool) {
         if let PromptState::NameNewAgent { focus, .. } = &mut self.prompt {
             *focus = match (*focus, forward) {
-                (NameNewAgentFocus::Input, true) => NameNewAgentFocus::RandomizedNameCheckbox,
+                (NameNewAgentFocus::Input, true) => NameNewAgentFocus::OrchestratorCheckbox,
+                (NameNewAgentFocus::OrchestratorCheckbox, true) => {
+                    NameNewAgentFocus::RandomizedNameCheckbox
+                }
                 (NameNewAgentFocus::RandomizedNameCheckbox, true) => NameNewAgentFocus::Input,
                 (NameNewAgentFocus::Input, false) => NameNewAgentFocus::RandomizedNameCheckbox,
-                (NameNewAgentFocus::RandomizedNameCheckbox, false) => NameNewAgentFocus::Input,
+                (NameNewAgentFocus::RandomizedNameCheckbox, false) => {
+                    NameNewAgentFocus::OrchestratorCheckbox
+                }
+                (NameNewAgentFocus::OrchestratorCheckbox, false) => NameNewAgentFocus::Input,
             };
         }
     }
@@ -6458,6 +6480,15 @@ impl App {
             _ => return,
         };
         match focus {
+            NameNewAgentFocus::OrchestratorCheckbox => {
+                if let PromptState::NameNewAgent { role, .. } = &mut self.prompt {
+                    *role = if role.is_orchestrator() {
+                        crate::model::AgentRole::Worker
+                    } else {
+                        crate::model::AgentRole::Orchestrator
+                    };
+                }
+            }
             NameNewAgentFocus::RandomizedNameCheckbox => {
                 self.toggle_name_new_agent_randomized_name()
             }
@@ -6509,6 +6540,16 @@ impl App {
                 {
                     *checkout_default = !*checkout_default;
                     *focus = ConfirmNonDefaultBranchFocus::Checkbox;
+                }
+            }
+            OverlayCheckboxId::NameNewAgentOrchestrator => {
+                if let PromptState::NameNewAgent { role, focus, .. } = &mut self.prompt {
+                    *role = if role.is_orchestrator() {
+                        crate::model::AgentRole::Worker
+                    } else {
+                        crate::model::AgentRole::Orchestrator
+                    };
+                    *focus = NameNewAgentFocus::OrchestratorCheckbox;
                 }
             }
             OverlayCheckboxId::NameNewAgentRandomizedPetName => {
@@ -8495,6 +8536,8 @@ mod tests {
             branch_name: "agent-branch".to_string(),
             worktree_path: paths.worktrees_root.to_string_lossy().to_string(),
             title: None,
+            role: crate::model::AgentRole::Worker,
+            launch_mode: None,
             started_providers: Vec::new(),
             provider_session_ids: Default::default(),
             desired_running: false,
@@ -8985,9 +9028,13 @@ not_a_real_action = ["x"]
     fn install_name_new_agent_overlay(app: &mut App) {
         app.overlay_layout.active = OverlayMouseLayout::NameNewAgent {
             input: Rect::new(24, 10, 30, 1),
+            orchestrator_checkbox: Some(OverlayCheckbox {
+                id: OverlayCheckboxId::NameNewAgentOrchestrator,
+                rect: Rect::new(24, 12, 34, 2),
+            }),
             checkbox: Some(OverlayCheckbox {
                 id: OverlayCheckboxId::NameNewAgentRandomizedPetName,
-                rect: Rect::new(24, 12, 34, 2),
+                rect: Rect::new(24, 14, 34, 2),
             }),
         };
     }
@@ -9668,6 +9715,8 @@ not_a_real_action = ["x"]
             branch_name: "beta-agent".to_string(),
             worktree_path: app.paths.worktrees_root.join("other").display().to_string(),
             title: None,
+            role: crate::model::AgentRole::Worker,
+            launch_mode: None,
             started_providers: Vec::new(),
             provider_session_ids: Default::default(),
             desired_running: false,
@@ -9896,6 +9945,7 @@ not_a_real_action = ["x"]
                 pull_before_create: false,
             },
             input: TextInput::with_text("reuse-me".to_string()),
+            role: crate::model::AgentRole::Worker,
             randomize_name: false,
             randomized_name: None,
             focus: NameNewAgentFocus::Input,
@@ -9910,6 +9960,7 @@ not_a_real_action = ["x"]
                 branch_name,
                 location,
                 confirm_selected,
+                ..
             } => {
                 assert!(matches!(request, CreateAgentRequest::NewProject { .. }));
                 assert_eq!(branch_name, "reuse-me");
@@ -9941,6 +9992,7 @@ not_a_real_action = ["x"]
                 use_existing_branch: false,
             },
             input: TextInput::with_text("feature/pr-42".to_string()),
+            role: crate::model::AgentRole::Worker,
             randomize_name: false,
             randomized_name: None,
             focus: NameNewAgentFocus::Input,
@@ -10356,6 +10408,8 @@ not_a_real_action = ["x"]
             branch_name: "main".to_string(),
             worktree_path: worktree.to_string_lossy().to_string(),
             title: Some("imported".to_string()),
+            role: crate::model::AgentRole::Worker,
+            launch_mode: None,
             started_providers: vec!["codex".to_string()],
             provider_session_ids: Default::default(),
             desired_running: true,
@@ -10518,6 +10572,15 @@ not_a_real_action = ["x"]
             .unwrap();
         match &app.prompt {
             PromptState::NameNewAgent { focus, .. } => {
+                assert_eq!(*focus, NameNewAgentFocus::OrchestratorCheckbox)
+            }
+            other => panic!("expected NameNewAgent prompt, got {other:?}"),
+        }
+
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .unwrap();
+        match &app.prompt {
+            PromptState::NameNewAgent { focus, .. } => {
                 assert_eq!(*focus, NameNewAgentFocus::RandomizedNameCheckbox)
             }
             other => panic!("expected NameNewAgent prompt, got {other:?}"),
@@ -10537,6 +10600,8 @@ not_a_real_action = ["x"]
         app.create_agent_for_selected_project().unwrap();
         complete_create_agent_branch_inspection(&mut app, "main", "main");
 
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .unwrap();
         app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
             .unwrap();
         app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))
@@ -10559,10 +10624,6 @@ not_a_real_action = ["x"]
             other => panic!("expected name-new-agent prompt, got {other:?}"),
         };
 
-        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
-            .unwrap();
-        app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
-            .unwrap();
         app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))
             .unwrap();
 
@@ -11759,6 +11820,8 @@ not_a_real_action = ["x"]
             branch_name: "agent-branch-2".to_string(),
             worktree_path: app.paths.worktrees_root.to_string_lossy().to_string(),
             title: None,
+            role: crate::model::AgentRole::Worker,
+            launch_mode: None,
             started_providers: Vec::new(),
             provider_session_ids: Default::default(),
             desired_running: false,
@@ -14492,7 +14555,7 @@ cyan = "#00ffff"
         complete_create_agent_branch_inspection(&mut app, "main", "main");
         install_name_new_agent_overlay(&mut app);
 
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 30, 12));
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 30, 14));
 
         match &app.prompt {
             PromptState::NameNewAgent {
@@ -14506,6 +14569,44 @@ cyan = "#00ffff"
                 assert_eq!(*focus, NameNewAgentFocus::RandomizedNameCheckbox);
                 assert!(!input.text.is_empty());
                 assert_eq!(randomized_name.as_deref(), Some(input.text.as_str()));
+            }
+            other => panic!("expected name-new-agent prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mouse_click_name_prompt_orchestrator_checkbox_toggles_role() {
+        let mut app = test_app(default_bindings());
+        app.create_agent_for_selected_project().unwrap();
+        complete_create_agent_branch_inspection(&mut app, "main", "main");
+        install_name_new_agent_overlay(&mut app);
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 30, 12));
+
+        match &app.prompt {
+            PromptState::NameNewAgent { role, focus, .. } => {
+                assert!(role.is_orchestrator());
+                assert_eq!(*focus, NameNewAgentFocus::OrchestratorCheckbox);
+            }
+            other => panic!("expected name-new-agent prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn space_toggles_the_focused_orchestrator_checkbox() {
+        let mut app = test_app(default_bindings());
+        app.create_agent_for_selected_project().unwrap();
+        complete_create_agent_branch_inspection(&mut app, "main", "main");
+
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))
+            .unwrap();
+
+        match &app.prompt {
+            PromptState::NameNewAgent { role, focus, .. } => {
+                assert!(role.is_orchestrator());
+                assert_eq!(*focus, NameNewAgentFocus::OrchestratorCheckbox);
             }
             other => panic!("expected name-new-agent prompt, got {other:?}"),
         }
@@ -19551,6 +19652,8 @@ cyan = "#00ffff"
             branch_name: branch.to_string(),
             worktree_path: format!("/tmp/yvo-test-{id}"),
             title: Some(title.to_string()),
+            role: crate::model::AgentRole::Worker,
+            launch_mode: None,
             started_providers: Vec::new(),
             provider_session_ids: Default::default(),
             desired_running: false,
@@ -20030,6 +20133,8 @@ cyan = "#00ffff"
             branch_name: "unrelated".to_string(),
             worktree_path: worktree.to_string_lossy().to_string(),
             title: Some("unrelated".to_string()),
+            role: crate::model::AgentRole::Worker,
+            launch_mode: None,
             started_providers: Vec::new(),
             provider_session_ids: Default::default(),
             desired_running: false,
