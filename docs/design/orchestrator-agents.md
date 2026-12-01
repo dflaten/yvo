@@ -1499,7 +1499,7 @@ remain the target plan, including deferred polish.
 
 **3b, polish**
 
-- Add role badges, aggregate mission state, collapse/expand, mission editing,
+- Add aggregate mission badges/state, collapse/expand, mission editing,
   search by delegation state, and the result viewer.
 - Add the interactive `delegate-agent` modal.
 - Add semantic theme tokens only where existing tokens do not fit.

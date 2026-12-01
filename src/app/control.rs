@@ -563,7 +563,7 @@ impl App {
         if text.trim().is_empty() {
             text = "(No brief was supplied.)".to_string();
         }
-        let mission_rules = "\n\n## Mission rules\n\n- The parent orchestrator coordinates and does not edit code.\n- You own the changes in this worktree.\n- Do not edit the parent worktree or any sibling worktree.\n- Commit your work on your branch.\n";
+        let mission_rules = "\n\n## Mission rules\n\n- The parent agent owns this delegation. Do not edit its worktree or any sibling worktree.\n- You own the changes in this worktree.\n- Commit your work on your branch.\n";
         let completion = "\n\n## Completion contract\n\nWhen the task is done, run:\n\n```bash\n\"$YVO_BIN\" agent finish --status success --summary-file - <<'YVO'\nOne or two paragraphs: what changed, how it was verified, and anything the parent must know before integrating.\nYVO\n```\n\nIf you need input, use `--status blocked` and put the question in the summary. If you failed, use `--status failed` and include the error.\n";
         write_delegation_file(destination, &format!("{text}{mission_rules}{completion}"))?;
         if let Some(staged) = params.brief_path.as_deref() {
