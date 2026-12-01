@@ -3664,7 +3664,7 @@ impl App {
         (killed_agents, killed_terminals)
     }
 
-    fn session_label(&self, session: &AgentSession) -> String {
+    pub(crate) fn session_label(&self, session: &AgentSession) -> String {
         if session.role.is_orchestrator() {
             session.branch_name.clone()
         } else {

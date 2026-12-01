@@ -428,10 +428,7 @@ impl App {
             self.pending_control_responses
                 .insert(request_id.clone(), respond);
         }
-        let source_label = source_session
-            .title
-            .clone()
-            .unwrap_or_else(|| source_session.branch_name.clone());
+        let source_label = self.session_label(&source_session);
         self.set_busy(format!(
             "Agent \"{source_label}\" asked yvo to create delegated work. Queueing \"{}\"...",
             delegation.title
@@ -792,10 +789,7 @@ impl App {
             );
             return;
         };
-        let source_label = source_session
-            .title
-            .clone()
-            .unwrap_or_else(|| source_session.branch_name.clone());
+        let source_label = self.session_label(&source_session);
         let group = match self.ensure_group_for_source(&source_session) {
             Ok(group) => group,
             Err(err) => {
