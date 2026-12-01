@@ -5338,6 +5338,31 @@ session_discovery = { strategy = "json", roots = ["/tmp/sessions"] }
     }
 
     #[test]
+    fn ensure_config_writes_stock_launch_modes_to_an_existing_provider() {
+        use tempfile::tempdir;
+        let tmp = tempdir().expect("tempdir");
+        let paths = YvoPaths {
+            config_path: tmp.path().join("config.toml"),
+            sessions_db_path: tmp.path().join("sessions.sqlite3"),
+            worktrees_root: tmp.path().join("worktrees"),
+            control_socket_path: tmp.path().to_path_buf().join("yvo.sock"),
+            lock_path: tmp.path().join("yvo.lock"),
+            root: tmp.path().to_path_buf(),
+        };
+        let mut stock = stock_opencode();
+        stock.launch_modes.clear();
+        let mut rendered = String::new();
+        render_provider_config(&mut rendered, "opencode", &stock);
+        std::fs::write(&paths.config_path, rendered).expect("seed provider");
+
+        ensure_config(&paths).expect("load config");
+
+        let saved = std::fs::read_to_string(&paths.config_path).expect("read config");
+        assert!(saved.contains("[providers.opencode.launch_modes]"));
+        assert!(saved.contains("build = [\"--agent\", \"build\"]"));
+    }
+
+    #[test]
     fn ensure_stock_launch_modes_backfills_an_untouched_provider() {
         let mut rendered = String::new();
         render_provider_config(&mut rendered, "opencode", &stock_opencode());
