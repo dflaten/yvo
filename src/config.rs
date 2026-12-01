@@ -1364,7 +1364,9 @@ fn config_schema(generate_commit_key: &str) -> Vec<ConfigEntry> {
             comment: Some(CommentSource::Static(
                 "# Hide the right files/diff pane while a scratch agent is selected.\n\
                  # Scratch agents are not attached to a git repository, so there are no\n\
-                 # diffs to show. Set to false to show a workspace info pane instead.",
+                 # diffs to show. Set to false to show a workspace info pane instead. A\n\
+                 # scratch orchestrator still shows its mission's pull requests above\n\
+                 # that pane when any are linked.",
             )),
             value_fn: |c| FieldValue::Bool(c.ui.hide_scratch_right_pane),
         },

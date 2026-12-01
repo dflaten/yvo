@@ -6415,6 +6415,62 @@ mod tests {
         );
     }
 
+    fn mission_group(id: &str, origin_session_id: &str) -> crate::model::AgentGroup {
+        let mut group = crate::model::AgentGroup::new(
+            "mission".to_string(),
+            Some(origin_session_id.to_string()),
+        );
+        group.id = id.to_string();
+        group
+    }
+
+    fn mission_app_with_child_pr(origin_project_id: &str, projects: Vec<Project>) -> App {
+        let mut origin = make_session("origin", "codex", "/tmp/origin");
+        origin.role = crate::model::AgentRole::Orchestrator;
+        origin.project_id = origin_project_id.to_string();
+        let mut child = make_session("child", "codex", "/tmp/child");
+        child.parent_session_id = Some("origin".to_string());
+        child.group_id = Some("group-1".to_string());
+        let child_branch = child.branch_name.clone();
+        let mut app = test_app_with_sessions(vec![origin, child], projects);
+        app.groups.push(mission_group("group-1", "origin"));
+        app.github_integration_enabled = true;
+        seed_linked_pr(
+            &mut app,
+            "child",
+            stored_pr(42, &child_branch, "main", "OPEN"),
+        );
+        app.reload_pull_request_state();
+        app
+    }
+
+    #[test]
+    fn orchestrator_pr_section_rolls_up_mission_prs_without_origin_group_id() {
+        let app = mission_app_with_child_pr("project-1", vec![make_project("project-1", "codex")]);
+
+        let rows = app.pr_section_rows_for_session(&app.sessions[0]);
+        assert!(
+            rows.iter()
+                .any(|row| row.key.number == 42 && row.is_related),
+            "the orchestrator should roll up PRs from its mission: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn scratch_orchestrator_pr_section_rolls_up_mission_prs() {
+        let app = mission_app_with_child_pr(
+            crate::model::SCRATCH_PROJECT_ID,
+            vec![make_project("project-1", "codex")],
+        );
+
+        let rows = app.pr_section_rows_for_session(&app.sessions[0]);
+        assert!(
+            rows.iter()
+                .any(|row| row.key.number == 42 && row.is_related),
+            "a scratch orchestrator should still list mission PRs: {rows:?}"
+        );
+    }
+
     #[test]
     fn pr_section_visibility_respects_config_and_selection() {
         let session = make_session("s1", "codex", "/tmp/worktree");
@@ -6467,6 +6523,34 @@ mod tests {
         assert!(
             pr_row < changes_row,
             "PR section should render above Changes:\n{}",
+            rows.join("\n")
+        );
+    }
+
+    #[test]
+    fn scratch_orchestrator_renders_mission_prs_above_the_scratch_pane() {
+        let mut scratch = make_project(crate::model::SCRATCH_PROJECT_ID, "codex");
+        scratch.name = crate::model::SCRATCH_PROJECT_NAME.to_string();
+        let mut app = mission_app_with_child_pr(
+            crate::model::SCRATCH_PROJECT_ID,
+            vec![scratch, make_project("project-1", "codex")],
+        );
+        app.rebuild_left_items();
+        app.select_left_target(&crate::app::LeftSelectionTarget::Session(
+            "origin".to_string(),
+        ));
+        assert!(
+            !app.right_pane_hidden(),
+            "mission PRs should reveal the scratch right pane"
+        );
+
+        let rows = render_rows(&mut app, 120, 40);
+        let pr_row = row_containing(&rows, "Pull Requests (1)")
+            .expect("PR section title for scratch mission");
+        let scratch_row = row_containing(&rows, "Scratch Agent").expect("scratch pane title");
+        assert!(
+            pr_row < scratch_row,
+            "mission PRs should render above the scratch pane:\n{}",
             rows.join("\n")
         );
     }
