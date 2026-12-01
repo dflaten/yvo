@@ -42,7 +42,7 @@ yvo is a renamed personal fork of [patrickdappollonio/dux](https://github.com/pa
 | --- | --- | --- |
 | 🖥 | Interface | Terminal UI with projects and agents, live agent output, changed files, and diffs |
 | 🌿 | Worktrees | One isolated git worktree per project agent, with fork and existing-worktree workflows |
-| ⇄ | Delegated work | Agents can delegate work into linked worktrees in the same repo or another project; the origin agent moves into this section with its delegation tree |
+| ⇄ | Orchestrated work | Agents can delegate work into linked worktrees in the same repo or another project; the origin agent moves into this section with its delegation tree |
 | ✦ | Scratch | Always-visible ad-hoc agents that run in their own folders with the diff pane hidden, and can be converted into projects later |
 | 🤖 | Providers | Any CLI through a PTY; Claude, Codex, and OpenCode by default |
 | 🧰 | Workflow | Companion terminals, macros, queued diff comments, AI commit messages, and worktree PR tracking with stacked-PR detection |

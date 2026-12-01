@@ -11,7 +11,7 @@ work managed as an independent yvo agent.
 
 Yvo owns worktrees and agent sessions. Do not run `git worktree add` yourself for
 this. Ask the running yvo instance to create the related worktree so it appears
-in the sidebar under **Delegated work** and stays linked to this agent.
+in the sidebar under **Orchestrated work** and stays linked to this agent.
 
 If your role is `orchestrator` (`YVO_AGENT_ROLE=orchestrator`), coordinate only:
 do not implement the work yourself. Delegate every code change to a worker.

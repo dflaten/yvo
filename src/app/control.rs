@@ -989,7 +989,7 @@ impl App {
             .as_deref()
             .and_then(|id| self.groups.iter().find(|group| group.id == id));
         let mut response = ControlResponse::success().with_message(format!(
-            "Created related agent \"{}\" in project \"{}\". It is linked under Delegated work.",
+            "Created related agent \"{}\" in project \"{}\". It is linked under Orchestrated work.",
             session.branch_name, project.name
         ));
         response.session_id = Some(session.id.clone());

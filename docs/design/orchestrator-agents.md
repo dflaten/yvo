@@ -143,7 +143,7 @@ forks.
 `AgentSession` has `group_id` and `parent_session_id`. `AgentGroup` stores the
 group label and origin session. SQLite already persists both, including archived
 sessions. Before this change the sidebar rendered one origin plus a flat child
-list; it now renders a recursive **Delegated work** tree.
+list; it now renders a recursive **Orchestrated work** tree.
 
 ### 1.4 Diff base
 
@@ -221,7 +221,7 @@ child's diff. A delegation-aware diff base is required.
 | **Fork point** | The frozen commit SHA the child branch starts from. Used as the child's diff base. |
 | **Integration** | Applying a same-repo child's work to its parent. Explicit, never automatic. |
 
-The UI uses the section name **Delegated work** because same-repo trees are now
+The UI uses the section name **Orchestrated work** because same-repo trees are now
 first-class.
 
 ---
@@ -1049,7 +1049,7 @@ remain deferred.
 
 ### 10.1 Sidebar tree
 
-Replace the flat child list in **Delegated work** with a depth-first tree:
+Replace the flat child list in **Orchestrated work** with a depth-first tree:
 
 ```text
 ⇄ Gift-card launch
@@ -1082,7 +1082,7 @@ Deferred:
 ### 10.2 Sidebar pending rows and worker banner
 
 The earlier read-only **Delegations** right-pane section was removed because it
-repeated the **Delegated work** tree. The sidebar is now the single source of
+repeated the **Orchestrated work** tree. The sidebar is now the single source of
 truth for mission structure:
 
 - Active or interrupted delegations that do not have a child session yet
@@ -1440,7 +1440,7 @@ On startup, reconcile every non-terminal delegation:
 - Editable `agent_groups.mission` text is not implemented in this pass.
 - All schema changes use the existing `ensure_column` migration pattern and are
   covered by a migration test that opens the oldest supported schema.
-- The UI section is renamed to **Delegated work**; `README.md`,
+- The UI section is named **Orchestrated work**; `README.md`,
   `docs/user-guide.md`, and the generated config comments are updated. The help
   overlay does not yet include delegation entries; palette entries exist for
   cancel/integrate.
@@ -1626,7 +1626,7 @@ than running the TUI automatically.
 
 ## 18. Open questions
 
-1. **Section rename.** Resolved: the UI uses **Delegated work**.
+1. **Section rename.** Resolved: the UI uses **Orchestrated work**.
 2. **Same-repo default.** Resolved: `parent-head`.
 3. **Snapshot scope.** Open: tracked plus untracked non-ignored files only;
    ignored `.env`/cache handling is deferred.

@@ -62,7 +62,7 @@ pub struct Theme {
     pub selection_bg: Color,
     pub project_icon: Color,
     pub project_missing_fg: Color,
-    /// Accent used for the Delegated work section, group labels, and link badges.
+    /// Accent used for the Orchestrated work section, group labels, and link badges.
     pub related_link_fg: Color,
     pub session_active: Color,
     pub session_detached: Color,

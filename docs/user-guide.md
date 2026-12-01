@@ -152,7 +152,7 @@ See an agent going down the wrong path? Fork it. yvo creates a new worktree with
 
 An agent can delegate part of a task to a child agent in the same repository or
 another project. The parent and its descendants appear together in the
-**Delegated work** section of the sidebar, nested by depth. The origin agent is
+**Orchestrated work** section of the sidebar, nested by depth. The origin agent is
 removed from its project tree and becomes the selectable mission heading. Its
 project header stays in the sidebar, and moves under the **Projects with no
 agents** separator when the project has no other agents and that grouping is
@@ -175,7 +175,7 @@ the provider's plain args. Providers define named profiles in
 Agents created with the **Orchestrator** checkbox coordinate instead of editing:
 they are expected to inspect read-only, delegate every code change to a worker,
 review results, and ask the user to integrate when agent integration is disabled.
-A mission can span repositories, so its **Delegated work** heading and mission
+A mission can span repositories, so its **Orchestrated work** heading and mission
 row use the origin agent's branch name rather than the source project name. Child
 rows still show their own project so multi-repo work stays clear. Scratch
 missions have no repository branch and keep their display title.
@@ -188,7 +188,7 @@ returns 2 and means "poll again". Cancellation keeps the worktree, and
 `yvo agent integrate` merges a completed same-repo child into its parent.
 
 Delegated children are still independent sessions. Selecting an agent in
-**Delegated work**, or using the `next-related-agent` command, switches between
+**Orchestrated work**, or using the `next-related-agent` command, switches between
 members of the same tree. Delegations that have not received a child session
 yet appear as dimmed, non-selectable rows in the same tree. When a delegated
 worker is selected, the agent pane shows a one-line banner with its parent,
