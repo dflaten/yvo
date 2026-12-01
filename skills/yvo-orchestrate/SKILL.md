@@ -41,8 +41,9 @@ Only the role does. If your launch prompt says you are the orchestrator, or
    Include context, target files, acceptance criteria, boundaries, and the
    source branch/worktree for reference.
 5. Spawn the children. `delegate` returns after queueing by default. Workers
-   launch in the configured build mode by default; pass `--mode build`
-   explicitly when you want to be sure the child can make changes:
+   launch in the configured build mode by default. Pass `--mode build` only
+   when your provider defines that profile and you want to override a plan
+   default explicitly; otherwise omit the flag:
 
 ```bash
 "${YVO_BIN:-yvo}" agent delegate \

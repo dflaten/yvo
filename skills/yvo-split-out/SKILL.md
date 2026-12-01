@@ -76,8 +76,9 @@ PROMPT
   **not** copied. Same-repo children default to the parent's HEAD; use
   `parent-snapshot` for uncommitted parent work.
 - Delegated workers launch in `[orchestration] delegated_agent_mode` (build by
-  default). Pass `--mode build` explicitly when the provider may otherwise
-  default to plan mode; pass `--mode none` to use plain provider args.
+  default). Pass `--mode build` explicitly when the provider defines that profile
+  and may otherwise default to plan mode; pass `--mode none` to use plain
+  provider args.
 - The child agent is launched automatically and receives a short prompt that
   points at a durable brief file. Yvo flattens newlines to spaces before typing
   the prompt once the child starts producing output, so keep the typed prompt
