@@ -8038,7 +8038,11 @@ impl App {
         let title = match self.selected_session() {
             Some(session) => {
                 let provider = capitalize(self.running_provider_for(session).as_str());
-                let name = session.title.as_deref().unwrap_or(&session.branch_name);
+                let name = if session.role.is_orchestrator() {
+                    session.branch_name.as_str()
+                } else {
+                    session.title.as_deref().unwrap_or(&session.branch_name)
+                };
                 let pr_suffix = self
                     .pr_statuses
                     .get(&session.id)

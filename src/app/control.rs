@@ -2104,10 +2104,7 @@ impl App {
                     .find(|project| project.id == session.project_id)
                     .map(|project| project.name.clone())
                     .unwrap_or_else(|| session.project_id.clone()),
-                label: session
-                    .title
-                    .clone()
-                    .unwrap_or_else(|| session.branch_name.clone()),
+                label: self.session_label(session),
                 branch_name: session.branch_name.clone(),
                 worktree_path: session.worktree_path.clone(),
                 provider: session.provider.as_str().to_string(),

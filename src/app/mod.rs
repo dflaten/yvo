@@ -3161,7 +3161,11 @@ impl App {
             if let Some(pty) = self.providers.get(&session.id)
                 && let Some(pid) = pty.child_process_id()
             {
-                let title = session.title.as_deref().unwrap_or(&session.branch_name);
+                let title = if session.role.is_orchestrator() {
+                    session.branch_name.as_str()
+                } else {
+                    session.title.as_deref().unwrap_or(&session.branch_name)
+                };
                 let provider = session.provider.as_str();
                 targets.push((format!("Agent ({provider}): {title}"), pid));
             }
@@ -3679,8 +3683,16 @@ impl App {
     pub(crate) fn sort_sessions_by_name(&mut self) {
         let target = self.selected_left_target();
         self.sessions.sort_by(|a, b| {
-            let name_a = a.title.as_deref().unwrap_or(&a.branch_name);
-            let name_b = b.title.as_deref().unwrap_or(&b.branch_name);
+            let name_a = if a.role.is_orchestrator() {
+                a.branch_name.as_str()
+            } else {
+                a.title.as_deref().unwrap_or(&a.branch_name)
+            };
+            let name_b = if b.role.is_orchestrator() {
+                b.branch_name.as_str()
+            } else {
+                b.title.as_deref().unwrap_or(&b.branch_name)
+            };
             name_a.to_lowercase().cmp(&name_b.to_lowercase())
         });
         self.rebuild_left_items();
