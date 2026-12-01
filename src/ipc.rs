@@ -294,6 +294,10 @@ pub struct SplitOutParams {
     pub base: Option<String>,
     /// Provider override. Defaults to the target project's default provider.
     pub provider: Option<String>,
+    /// Provider launch mode for the child. Defaults to
+    /// `[orchestration] delegated_agent_mode`. `"none"` disables mode args.
+    #[serde(default)]
+    pub mode: Option<String>,
     /// Optional initial handoff prompt for the child agent.
     pub prompt: Option<String>,
     /// Client-side timeout in milliseconds. Informational for the server.

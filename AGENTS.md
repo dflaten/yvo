@@ -48,6 +48,7 @@ Principles that guide every decision in yvo. If a change conflicts with a tenet,
 - **A provider is supported if and only if it supports PTY and oneshot mode.** PTY for interactive sessions; oneshot (headless: send a prompt, get one response) for automated tasks like commit message generation.
 - **Any CLI tool can be a provider.** Configure `command` in `config.toml` and yvo spawns it. No adapters, no protocol layer. Adding a new provider is a config-only change, not a code change.
 - **Claude, Codex, and OpenCode are the defaults.**
+- **Orchestrators coordinate; workers change code.** An orchestrator must not edit its own worktree. It decomposes, briefs, reviews, and integrates. Every code change belongs to a worker child, launched in build mode by default. A worker that delegates a subtask remains a worker and may still edit its own worktree.
 - **No protocol layer.** No JSON-RPC, no custom message format, no adapter binaries. The CLI runs exactly as it would in a normal terminal.
 
 ### Git and Data Safety

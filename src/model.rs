@@ -285,6 +285,39 @@ impl AgentGroup {
     }
 }
 
+/// What kind of work an agent session owns.
+///
+/// Orchestrators coordinate a mission that can span repositories. They should
+/// not edit their own worktree; every code change belongs to a worker.
+/// Workers own the changes in their worktree and may still delegate independent
+/// sub-tasks of their own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentRole {
+    #[default]
+    Worker,
+    Orchestrator,
+}
+
+impl AgentRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Worker => "worker",
+            Self::Orchestrator => "orchestrator",
+        }
+    }
+
+    pub fn from_str(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "orchestrator" => Self::Orchestrator,
+            _ => Self::Worker,
+        }
+    }
+
+    pub fn is_orchestrator(self) -> bool {
+        matches!(self, Self::Orchestrator)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct AgentSession {
     pub id: String,
@@ -295,6 +328,10 @@ pub struct AgentSession {
     pub branch_name: String,
     pub worktree_path: String,
     pub title: Option<String>,
+    pub role: AgentRole,
+    /// Provider launch profile selected when this session was created.
+    /// Persisted so reconnects and resumes keep the same mode.
+    pub launch_mode: Option<String>,
     pub started_providers: Vec<String>,
     pub provider_session_ids: BTreeMap<String, String>,
     pub desired_running: bool,
@@ -479,6 +516,8 @@ pub struct Delegation {
     pub base_label: Option<String>,
     pub requested_name: Option<String>,
     pub provider: Option<String>,
+    /// Provider launch profile requested for the child.
+    pub launch_mode: Option<String>,
     pub state: DelegationState,
     pub state_reason: Option<String>,
     pub result_id: Option<String>,

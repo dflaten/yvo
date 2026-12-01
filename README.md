@@ -87,8 +87,24 @@ agent's own repository. The default same-repo base is the parent's HEAD; use
 `--base-mode parent-snapshot` to include the parent's uncommitted files.
 
 Yvo creates the worktree, launches the child agent with a brief that points at a
-durable task file, and links the child to the parent. The child reports back
-with:
+durable task file, and links the child to the parent. Delegated workers launch in
+build mode by default, even when the parent or provider otherwise defaults to a
+plan/read-only profile:
+
+```toml
+[orchestration]
+delegated_agent_mode = "build"
+
+[providers.opencode.launch_modes]
+build = ["--agent", "build"]
+plan = ["--agent", "plan"]
+```
+
+Use `--mode build` on `yvo agent delegate` to select it explicitly, or
+`--mode none` to launch with plain provider args. An agent created with the
+**Orchestrator** option is a coordinator: it should not edit its own worktree,
+and the sidebar labels its multi-repository mission with the branch name rather
+than the source project. The child reports back with:
 
 ```bash
 "$YVO_BIN" agent finish --status success --summary-file - <<'YVO'

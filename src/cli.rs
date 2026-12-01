@@ -835,6 +835,8 @@ delegate options:
   --base <ref>            Explicit base branch/tag/commit
   --base-session <id>     Sibling session for sibling-head
   --provider <name>       Provider override (defaults to the target project's provider)
+  --mode <name>           Provider launch mode for the child, e.g. build or plan
+                          (defaults to [orchestration] delegated_agent_mode; \"none\" disables)
   --brief <text>          Initial task brief for the child agent
   --brief-file <path|->   Read the task brief from a file or stdin
   --prompt <text>         Alias for --brief
@@ -896,6 +898,7 @@ fn run_agent_delegate(args: &[String], paths: &YvoPaths, legacy_split_out: bool)
     let mut base_mode = None;
     let mut base_session = None;
     let mut provider = None;
+    let mut mode = None;
     let mut prompt = None;
     let mut prompt_file = None;
     let mut request_key = None;
@@ -924,6 +927,7 @@ fn run_agent_delegate(args: &[String], paths: &YvoPaths, legacy_split_out: bool)
             "--base-mode" => base_mode = Some(take_value("--base-mode")?),
             "--base-session" => base_session = Some(take_value("--base-session")?),
             "--provider" => provider = Some(take_value("--provider")?),
+            "--mode" => mode = Some(take_value("--mode")?),
             "--brief" | "--prompt" => prompt = Some(take_value("--brief")?),
             "--brief-file" | "--prompt-file" => prompt_file = Some(take_value("--brief-file")?),
             "--request-key" => request_key = Some(take_value("--request-key")?),
@@ -962,6 +966,13 @@ fn run_agent_delegate(args: &[String], paths: &YvoPaths, legacy_split_out: bool)
     {
         bail!(
             "invalid agent name \"{name}\". Use letters, numbers, dashes, underscores, and slashes."
+        );
+    }
+    if let Some(mode) = mode.as_deref()
+        && !crate::config::is_valid_launch_mode_name(mode)
+    {
+        bail!(
+            "invalid launch mode \"{mode}\". Use letters, numbers, dashes, and underscores, or \"none\"."
         );
     }
     if let Some(file) = prompt_file {
@@ -1010,6 +1021,7 @@ fn run_agent_delegate(args: &[String], paths: &YvoPaths, legacy_split_out: bool)
         name: name.clone(),
         base,
         provider,
+        mode,
         prompt,
         timeout_ms: timeout_secs.map(|seconds| seconds.saturating_mul(1000)),
         title,
@@ -2353,6 +2365,8 @@ mod tests {
                     branch_name: format!("branch-{id}"),
                     worktree_path: worktree.to_string_lossy().to_string(),
                     title: None,
+                    role: crate::model::AgentRole::Worker,
+                    launch_mode: None,
                     started_providers: Vec::new(),
                     provider_session_ids: Default::default(),
                     desired_running: false,

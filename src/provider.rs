@@ -82,6 +82,7 @@ mod tests {
         ProviderCommandConfig {
             command: "echo".to_string(),
             args: Vec::new(),
+            launch_modes: Default::default(),
             resume_args: None,
             fork_args: None,
             resume_wait_timeout_ms: None,
@@ -97,6 +98,7 @@ mod tests {
         ProviderCommandConfig {
             command: "bash".to_string(),
             args: Vec::new(),
+            launch_modes: Default::default(),
             resume_args: None,
             fork_args: None,
             resume_wait_timeout_ms: None,
@@ -171,6 +173,7 @@ mod tests {
         let config = ProviderCommandConfig {
             command: "false".to_string(),
             args: Vec::new(),
+            launch_modes: Default::default(),
             resume_args: None,
             fork_args: None,
             resume_wait_timeout_ms: None,
@@ -192,6 +195,7 @@ mod tests {
         let config = ProviderCommandConfig {
             command: "echo".to_string(),
             args: Vec::new(),
+            launch_modes: Default::default(),
             resume_args: None,
             fork_args: None,
             resume_wait_timeout_ms: None,

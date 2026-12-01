@@ -646,13 +646,17 @@ impl App {
             return Ok(());
         };
         let source_label = self.session_label(&source_session);
+        let source_role = source_session.role;
 
-        self.open_name_new_agent_prompt(CreateAgentRequest::ForkSession {
-            project,
-            source_session: Box::new(source_session),
-            source_label,
-            custom_name: None,
-        })
+        self.open_name_new_agent_prompt_with_role(
+            CreateAgentRequest::ForkSession {
+                project,
+                source_session: Box::new(source_session),
+                source_label,
+                custom_name: None,
+            },
+            source_role,
+        )
     }
 
     pub(crate) fn open_new_agent_from_pr_prompt(&mut self) -> Result<()> {
@@ -790,6 +794,14 @@ impl App {
     }
 
     pub(crate) fn open_name_new_agent_prompt(&mut self, request: CreateAgentRequest) -> Result<()> {
+        self.open_name_new_agent_prompt_with_role(request, crate::model::AgentRole::Worker)
+    }
+
+    pub(crate) fn open_name_new_agent_prompt_with_role(
+        &mut self,
+        request: CreateAgentRequest,
+        role: crate::model::AgentRole,
+    ) -> Result<()> {
         let initial_name = match &request {
             CreateAgentRequest::NewProject { custom_name, .. }
             | CreateAgentRequest::Scratch { custom_name, .. }
@@ -824,6 +836,7 @@ impl App {
         self.prompt = PromptState::NameNewAgent {
             request,
             input,
+            role,
             randomize_name,
             randomized_name,
             focus: NameNewAgentFocus::Input,
@@ -902,6 +915,19 @@ impl App {
         request: CreateAgentRequest,
         busy_message: String,
     ) -> Result<()> {
+        self.dispatch_create_agent_request_with_role(
+            request,
+            busy_message,
+            crate::model::AgentRole::Worker,
+        )
+    }
+
+    pub(crate) fn dispatch_create_agent_request_with_role(
+        &mut self,
+        request: CreateAgentRequest,
+        busy_message: String,
+        role: crate::model::AgentRole,
+    ) -> Result<()> {
         if self.create_agent_in_flight {
             self.set_error("An agent is already being created or forked.");
             return Ok(());
@@ -930,6 +956,7 @@ impl App {
                 base_ref,
                 base_label,
                 provider,
+                launch_mode,
                 handoff_prompt,
                 project_added,
             } => {
@@ -954,6 +981,7 @@ impl App {
                     base_ref,
                     base_label,
                     provider,
+                    launch_mode,
                     handoff_prompt,
                     project_added,
                 };
@@ -966,7 +994,7 @@ impl App {
             request => {
                 thread::spawn(move || {
                     super::workers::run_create_agent_job(
-                        request, paths, config, sessions, worker_tx, term_size,
+                        request, paths, config, sessions, worker_tx, term_size, role,
                     );
                 });
             }
@@ -3637,10 +3665,14 @@ impl App {
     }
 
     fn session_label(&self, session: &AgentSession) -> String {
-        session
-            .title
-            .clone()
-            .unwrap_or_else(|| session.branch_name.clone())
+        if session.role.is_orchestrator() {
+            session.branch_name.clone()
+        } else {
+            session
+                .title
+                .clone()
+                .unwrap_or_else(|| session.branch_name.clone())
+        }
     }
 
     /// If another session on the same worktree has a running PTY, detach it
@@ -4114,6 +4146,8 @@ mod tests {
             branch_name: format!("branch-{id}"),
             worktree_path: worktree.to_string(),
             title: None,
+            role: crate::model::AgentRole::Worker,
+            launch_mode: None,
             started_providers: Vec::new(),
             provider_session_ids: Default::default(),
             desired_running: false,
@@ -4180,6 +4214,7 @@ mod tests {
             brief_path: "/tmp/brief.md".to_string(),
             name: Some("linked-work".to_string()),
             provider: Some(ProviderKind::from_str("fake")),
+            launch_mode: None,
         });
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -4370,6 +4405,7 @@ mod tests {
             base_label: Some("parent @ abc123".to_string()),
             requested_name: Some("ledger".to_string()),
             provider: Some("fake".to_string()),
+            launch_mode: None,
             state: crate::model::DelegationState::Running,
             state_reason: None,
             result_id: None,

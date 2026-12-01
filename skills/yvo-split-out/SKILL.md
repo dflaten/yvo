@@ -13,6 +13,9 @@ Yvo owns worktrees and agent sessions. Do not run `git worktree add` yourself fo
 this. Ask the running yvo instance to create the related worktree so it appears
 in the sidebar under **Delegated work** and stays linked to this agent.
 
+If your role is `orchestrator` (`YVO_AGENT_ROLE=orchestrator`), coordinate only:
+do not implement the work yourself. Delegate every code change to a worker.
+
 ## Workflow
 
 1. Identify the target repository path (or use `--same-repo`) and a short
@@ -39,6 +42,7 @@ in the sidebar under **Delegated work** and stays linked to this agent.
 "${YVO_BIN:-yvo}" agent delegate \
   --repo /absolute/path/to/other-repo \
   --name descriptive-branch-name \
+  --mode build \
   --brief-file - \
   --json <<'PROMPT'
 Explain the work here. Include context, files, acceptance criteria, and
@@ -71,6 +75,9 @@ PROMPT
   branch (or `--base <ref>`). Uncommitted changes in the target checkout are
   **not** copied. Same-repo children default to the parent's HEAD; use
   `parent-snapshot` for uncommitted parent work.
+- Delegated workers launch in `[orchestration] delegated_agent_mode` (build by
+  default). Pass `--mode build` explicitly when the provider may otherwise
+  default to plan mode; pass `--mode none` to use plain provider args.
 - The child agent is launched automatically and receives a short prompt that
   points at a durable brief file. Yvo flattens newlines to spaces before typing
   the prompt once the child starts producing output, so keep the typed prompt
@@ -97,6 +104,7 @@ PROMPT
 --base <ref>            Explicit base ref
 --base-session <id>     Sibling session for sibling-head
 --provider <name>       Provider override
+--mode <name>           Launch mode for the child (default: delegated_agent_mode)
 --brief <text>          Task brief
 --brief-file <path|->   Read the task brief from a file or stdin
 --source <session-id>   Source session (defaults to YVO_SESSION_ID)

@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
 
 use crate::config::ProjectConfig;
-use crate::model::{AgentSession, BaseMode, Delegation, DelegationState, SessionStatus};
+use crate::model::{AgentRole, AgentSession, BaseMode, Delegation, DelegationState, SessionStatus};
 
 /// An agent session retained after deletion so it can be recovered later.
 #[derive(Clone, Debug)]
@@ -16,9 +16,9 @@ pub struct DeletedAgentSession {
 
 const UPSERT_SESSION_SQL: &str = r#"
     insert into agent_sessions
-        (id, project_id, project_path, provider, source_branch, branch_name, worktree_path, title, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at)
+        (id, project_id, project_path, provider, source_branch, branch_name, worktree_path, title, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at, role, launch_mode)
     values
-        (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+        (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
     on conflict(id) do update set
         project_path=excluded.project_path,
         provider=excluded.provider,
@@ -33,6 +33,8 @@ const UPSERT_SESSION_SQL: &str = r#"
         status=excluded.status,
         group_id=excluded.group_id,
         parent_session_id=excluded.parent_session_id,
+        role=excluded.role,
+        launch_mode=excluded.launch_mode,
         updated_at=excluded.updated_at
     "#;
 
@@ -169,6 +171,13 @@ impl SessionStore {
         )?;
         ensure_column(&self.conn, "agent_sessions", "group_id", "text")?;
         ensure_column(&self.conn, "agent_sessions", "parent_session_id", "text")?;
+        ensure_column(
+            &self.conn,
+            "agent_sessions",
+            "role",
+            "text not null default 'worker'",
+        )?;
+        ensure_column(&self.conn, "agent_sessions", "launch_mode", "text")?;
         self.conn.execute_batch(
             r#"
             create table if not exists agent_groups (
@@ -222,6 +231,7 @@ impl SessionStore {
                 on agent_delegations(child_session_id);
             "#,
         )?;
+        ensure_column(&self.conn, "agent_delegations", "launch_mode", "text")?;
         self.conn.execute_batch(
             r#"
             create table if not exists deleted_agent_sessions (
@@ -253,6 +263,13 @@ impl SessionStore {
             "parent_session_id",
             "text",
         )?;
+        ensure_column(
+            &self.conn,
+            "deleted_agent_sessions",
+            "role",
+            "text not null default 'worker'",
+        )?;
+        ensure_column(&self.conn, "deleted_agent_sessions", "launch_mode", "text")?;
         self.conn.execute_batch(
             r#"
             create table if not exists pull_requests (
@@ -541,10 +558,11 @@ impl SessionStore {
                  base_ref, base_label, requested_name, provider, state, state_reason,
                  result_id, result_status, result_summary, result_path, error,
                  created_at, updated_at, started_at, finished_at, integrated_at,
-                 integration_commit)
+                 integration_commit, launch_mode)
             values
                 (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                 ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
+                 ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29,
+                 ?30)
             on conflict(id) do update set
                 group_id=excluded.group_id,
                 parent_session_id=excluded.parent_session_id,
@@ -572,7 +590,8 @@ impl SessionStore {
                 started_at=excluded.started_at,
                 finished_at=excluded.finished_at,
                 integrated_at=excluded.integrated_at,
-                integration_commit=excluded.integration_commit
+                integration_commit=excluded.integration_commit,
+                launch_mode=excluded.launch_mode
             "#,
             params![
                 delegation.id,
@@ -604,6 +623,7 @@ impl SessionStore {
                 delegation.finished_at.map(|time| time.to_rfc3339()),
                 delegation.integrated_at.map(|time| time.to_rfc3339()),
                 delegation.integration_commit,
+                delegation.launch_mode,
             ],
         )?;
         Ok(())
@@ -617,7 +637,7 @@ impl SessionStore {
                    base_ref, base_label, requested_name, provider, state, state_reason,
                    result_id, result_status, result_summary, result_path, error,
                    created_at, updated_at, started_at, finished_at, integrated_at,
-                   integration_commit
+                   integration_commit, launch_mode
             from agent_delegations
             order by created_at asc
             "#,
@@ -1019,36 +1039,12 @@ impl SessionStore {
     pub fn load_sessions(&self) -> Result<Vec<AgentSession>> {
         let mut stmt = self.conn.prepare(
             r#"
-            select id, project_id, provider, source_branch, branch_name, worktree_path, title, project_path, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at
+            select id, project_id, provider, source_branch, branch_name, worktree_path, title, project_path, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at, role, launch_mode
             from agent_sessions
             order by updated_at desc
             "#,
         )?;
-        let rows = stmt.query_map([], |row| {
-            let started_providers: String = row.get(8)?;
-            let provider_session_ids: String = row.get(9)?;
-            let created_at: String = row.get(15)?;
-            let updated_at: String = row.get(16)?;
-            Ok(AgentSession {
-                id: row.get(0)?,
-                project_id: row.get::<_, String>(1).unwrap_or_default(),
-                provider: crate::model::ProviderKind::from_str(row.get::<_, String>(2)?.as_str()),
-                source_branch: row.get(3)?,
-                branch_name: row.get(4)?,
-                worktree_path: row.get(5)?,
-                title: row.get(6)?,
-                project_path: row.get(7)?,
-                started_providers: parse_started_providers(&started_providers),
-                provider_session_ids: parse_provider_session_ids(&provider_session_ids),
-                desired_running: row.get(10)?,
-                auto_reopen_enabled: row.get(11)?,
-                status: SessionStatus::from_str(row.get::<_, String>(12)?.as_str()),
-                group_id: row.get(13)?,
-                parent_session_id: row.get(14)?,
-                created_at: parse_time(&created_at).unwrap_or_else(Utc::now),
-                updated_at: parse_time(&updated_at).unwrap_or_else(Utc::now),
-            })
-        })?;
+        let rows = stmt.query_map([], session_from_row)?;
 
         let mut sessions = Vec::new();
         for row in rows {
@@ -1064,9 +1060,9 @@ impl SessionStore {
         transaction.execute(
             r#"
             insert into deleted_agent_sessions
-                (id, project_id, project_path, provider, source_branch, branch_name, worktree_path, title, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at, deleted_at)
+                (id, project_id, project_path, provider, source_branch, branch_name, worktree_path, title, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at, role, launch_mode, deleted_at)
             values
-                (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
             on conflict(id) do update set
                 project_id=excluded.project_id,
                 project_path=excluded.project_path,
@@ -1082,6 +1078,8 @@ impl SessionStore {
                 status=excluded.status,
                 group_id=excluded.group_id,
                 parent_session_id=excluded.parent_session_id,
+                role=excluded.role,
+                launch_mode=excluded.launch_mode,
                 created_at=excluded.created_at,
                 updated_at=excluded.updated_at,
                 deleted_at=excluded.deleted_at
@@ -1118,7 +1116,7 @@ impl SessionStore {
     ) -> Result<Vec<DeletedAgentSession>> {
         let mut statement = self.conn.prepare(
             r#"
-            select id, project_id, provider, source_branch, branch_name, worktree_path, title, project_path, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at, deleted_at
+            select id, project_id, provider, source_branch, branch_name, worktree_path, title, project_path, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at, role, launch_mode, deleted_at
             from deleted_agent_sessions where deleted_at <= ?1
             "#,
         )?;
@@ -1126,7 +1124,7 @@ impl SessionStore {
             .query_map(params![cutoff.to_rfc3339()], |row| {
                 Ok(DeletedAgentSession {
                     session: session_from_row(row)?,
-                    deleted_at: parse_time(&row.get::<_, String>(17)?).unwrap_or_else(Utc::now),
+                    deleted_at: parse_time(&row.get::<_, String>(19)?).unwrap_or_else(Utc::now),
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1153,7 +1151,7 @@ impl SessionStore {
     pub fn load_deleted_sessions(&self) -> Result<Vec<DeletedAgentSession>> {
         let mut statement = self.conn.prepare(
             r#"
-            select id, project_id, provider, source_branch, branch_name, worktree_path, title, project_path, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at, deleted_at
+            select id, project_id, provider, source_branch, branch_name, worktree_path, title, project_path, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at, role, launch_mode, deleted_at
             from deleted_agent_sessions
             order by deleted_at desc
             "#,
@@ -1161,7 +1159,7 @@ impl SessionStore {
         let rows = statement.query_map([], |row| {
             Ok(DeletedAgentSession {
                 session: session_from_row(row)?,
-                deleted_at: parse_time(&row.get::<_, String>(15)?).unwrap_or_else(Utc::now),
+                deleted_at: parse_time(&row.get::<_, String>(19)?).unwrap_or_else(Utc::now),
             })
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -1248,6 +1246,7 @@ fn delegation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Delegation> 
         finished_at: parse_optional_time(row.get(26)?),
         integrated_at: parse_optional_time(row.get(27)?),
         integration_commit: row.get(28)?,
+        launch_mode: row.get(29)?,
     })
 }
 
@@ -1272,6 +1271,8 @@ fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentSession> {
         status: SessionStatus::from_str(row.get::<_, String>(12)?.as_str()),
         group_id: row.get(13)?,
         parent_session_id: row.get(14)?,
+        role: AgentRole::from_str(&row.get::<_, String>(17).unwrap_or_default()),
+        launch_mode: row.get(18)?,
         created_at: parse_time(&created_at).unwrap_or_else(Utc::now),
         updated_at: parse_time(&updated_at).unwrap_or_else(Utc::now),
     })
@@ -1315,6 +1316,8 @@ fn session_values(session: &AgentSession) -> Vec<Value> {
             .map_or(Value::Null, Value::Text),
         Value::Text(session.created_at.to_rfc3339()),
         Value::Text(session.updated_at.to_rfc3339()),
+        Value::Text(session.role.as_str().to_string()),
+        session.launch_mode.clone().map_or(Value::Null, Value::Text),
     ]
 }
 
@@ -1325,14 +1328,14 @@ fn load_deleted_session_in(
     transaction
         .query_row(
             r#"
-            select id, project_id, provider, source_branch, branch_name, worktree_path, title, project_path, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at, deleted_at
+            select id, project_id, provider, source_branch, branch_name, worktree_path, title, project_path, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at, role, launch_mode, deleted_at
             from deleted_agent_sessions where id = ?1
             "#,
             params![id],
             |row| {
                 Ok(DeletedAgentSession {
                     session: session_from_row(row)?,
-                    deleted_at: parse_time(&row.get::<_, String>(17)?).unwrap_or_else(Utc::now),
+                    deleted_at: parse_time(&row.get::<_, String>(19)?).unwrap_or_else(Utc::now),
                 })
             },
         )
@@ -1395,6 +1398,8 @@ fn test_session(
         branch_name: format!("branch-{id}"),
         worktree_path: format!("/tmp/{id}"),
         title: None,
+        role: crate::model::AgentRole::Worker,
+        launch_mode: None,
         started_providers: Vec::new(),
         provider_session_ids: BTreeMap::new(),
         desired_running: false,
@@ -1565,6 +1570,22 @@ mod tests {
     }
 
     #[test]
+    fn session_role_and_launch_mode_round_trip() {
+        let store = test_store();
+        let now = Utc::now();
+        let mut session = test_session("orchestrator", now, now);
+        session.role = AgentRole::Orchestrator;
+        session.launch_mode = Some("plan".to_string());
+
+        store.upsert_session(&session).unwrap();
+        let loaded = store.load_sessions().unwrap();
+
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].role, AgentRole::Orchestrator);
+        assert_eq!(loaded[0].launch_mode.as_deref(), Some("plan"));
+    }
+
+    #[test]
     fn delegations_round_trip_and_keep_their_group() {
         let store = test_store();
         let now = Utc::now();
@@ -1585,6 +1606,7 @@ mod tests {
             base_label: Some("parent: main @ abc123".to_string()),
             requested_name: Some("ledger".to_string()),
             provider: Some("codex".to_string()),
+            launch_mode: Some("build".to_string()),
             state: DelegationState::Completed,
             state_reason: None,
             result_id: Some("result-1".to_string()),
@@ -1610,6 +1632,7 @@ mod tests {
         assert_eq!(loaded.state, DelegationState::Completed);
         assert_eq!(loaded.child_session_id.as_deref(), Some("child"));
         assert_eq!(loaded.iteration, 2);
+        assert_eq!(loaded.launch_mode.as_deref(), Some("build"));
 
         let count_groups = |store: &SessionStore| -> i64 {
             store

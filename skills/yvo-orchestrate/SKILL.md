@@ -9,20 +9,40 @@ Use this skill when the current task is large enough that independent child
 agents should work in parallel or in separate repositories. Yvo owns the
 worktrees, branches, and sessions; do not run `git worktree add` yourself.
 
+## Your role
+
+Check `YVO_AGENT_ROLE` before deciding what you are allowed to do.
+
+- **`orchestrator`**: coordinate only. Do not edit files, run formatters, stage,
+  commit, merge, or push in your own worktree. Every code change belongs to a
+  worker child. Your worktree is a control surface, not an implementation
+  surface.
+- **`worker`** (or unset): you own your worktree and may edit, test, commit, and
+  push there. You may still delegate independent sub-tasks of your own.
+
+Using `yvo agent delegate` does not turn a worker into a read-only orchestrator.
+Only the role does. If your launch prompt says you are the orchestrator, or
+`YVO_AGENT_ROLE=orchestrator`, follow the coordinate-only rules below.
+
 ## Workflow
 
-1. Identify independent chunks. Each chunk should have a clear deliverable and
+1. Inspect read-only first. Use `git status --porcelain`, `git log`, `git diff`,
+   `rg`, and file reads to understand the task. Do not modify anything while
+   inspecting.
+2. Identify independent chunks. Each chunk should have a clear deliverable and
    a small set of files or a single repository.
-2. Decide the base for each child:
+3. Decide the base for each child:
    - `--same-repo --base-mode parent-head` to continue from your committed work.
    - `--same-repo --base-mode leading` to start from the project leading branch.
    - `--same-repo --base-mode parent-snapshot` to include your uncommitted work.
    - `--project <name>` for another yvo project.
    - `--repo <path>` for an unregistered checkout.
-3. Write a self-contained brief. The child does not inherit your conversation.
+4. Write a self-contained brief. The child does not inherit your conversation.
    Include context, target files, acceptance criteria, boundaries, and the
    source branch/worktree for reference.
-4. Spawn the children. `delegate` returns after queueing by default:
+5. Spawn the children. `delegate` returns after queueing by default. Workers
+   launch in the configured build mode by default; pass `--mode build`
+   explicitly when you want to be sure the child can make changes:
 
 ```bash
 "${YVO_BIN:-yvo}" agent delegate \
@@ -30,13 +50,14 @@ worktrees, branches, and sessions; do not run `git worktree add` yourself.
   --title "Add ledger entries" \
   --name ledger-entries \
   --base-mode parent-head \
+  --mode build \
   --brief-file - \
   --json <<'BRIEF'
 Implement the ledger entries and tests. Do not touch the checkout UI.
 BRIEF
 ```
 
-5. Wait for results. Keep each wait below your provider's tool timeout. Exit
+6. Wait for results. Keep each wait below your provider's tool timeout. Exit
    code 2 means the wait timed out and you should call it again, not that the
    children failed:
 
@@ -44,30 +65,36 @@ BRIEF
 "${YVO_BIN:-yvo}" agent wait --all --timeout 100 --json
 ```
 
-6. Read the results and inspect the delegated diffs in yvo:
+7. Read the results and inspect the delegated diffs in yvo:
 
 ```bash
 "${YVO_BIN:-yvo}" agent result --delegation <id> --json
 ```
 
-7. If a child is `blocked`, answer it and wait again:
+8. If a child is `blocked`, answer it and wait again:
 
 ```bash
 "${YVO_BIN:-yvo}" agent followup --delegation <id> --text-file -
 ```
 
-8. Integrate completed same-repo children only after review:
+9. Integrate completed same-repo children only after review:
 
 ```bash
 "${YVO_BIN:-yvo}" agent integrate --session <child-session-id> --json
 ```
+
+If integration returns `integration_requires_user`, ask the user to integrate
+from the UI or CLI. Do not edit the parent worktree yourself.
 
 Cross-repository children land through their own commits and pull requests.
 Yvo does not merge across repositories.
 
 ## Rules
 
-- Work only in your own worktree. Do not edit a child's worktree.
+- **Coordinate only when `YVO_AGENT_ROLE=orchestrator`.** Never fix a child's
+  code yourself, even a one-line fix. Send a follow-up or delegate a new child.
+- Work only in your own worktree when you are a worker. Do not edit a child's
+  worktree.
 - Give each child a non-overlapping scope when possible. Parallel children in
   one repository can conflict when integrated.
 - Use `--name` for deterministic retries. If a request times out, retry with
@@ -85,7 +112,7 @@ yvo agent delegate [options]
   --title <text> --name <branch> --brief-file <path|->
   --base-mode leading|ref|parent-head|parent-snapshot|sibling-head
   --base <ref> --base-session <id>
-  --provider <name> --request-key <key>
+  --provider <name> --mode <name> --request-key <key>
   --wait-for-launch --no-wait --timeout <seconds> --json
 
 yvo agent status [--session <id>|--delegation <id>] [--json]

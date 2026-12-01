@@ -16,8 +16,15 @@ The core delegation pipeline is implemented:
 - recursive sidebar rendering (including pending rows) and a selected-worker
   banner, plus palette actions for cancel and integrate;
 - `[orchestration]` policy and generated config documentation;
-- unit coverage for storage, snapshots, base resolution, tree building, and
-  finish/result updates.
+- provider launch profiles (`[providers.<name>.launch_modes]`) with
+  `delegated_agent_mode = "build"` for workers and an opt-in
+  `orchestrator_mode`;
+- first-class orchestrator agents (`AgentRole`), a coordinate-only launch
+  contract, `YVO_AGENT_ROLE`/`YVO_LAUNCH_MODE` environment variables, and a
+  sidebar `ORCH` badge;
+- mission labels use the origin branch name rather than the source project;
+- unit coverage for storage, snapshots, base resolution, tree building,
+  launch-mode composition, role round-trips, and finish/result updates.
 
 Defects found during the post-implementation review and fixed:
 
@@ -54,8 +61,8 @@ Still deferred or incomplete from the full proposal:
 - richer integration options (`--allow-dirty`, strategy choice, overlap
   warnings, temporary integration worktree);
 - the interactive delegate-agent modal, follow-up UI action, result viewer,
-  editable mission text, role badges, collapse/expand, and search by delegation
-  state;
+  editable mission text, aggregate mission badges, collapse/expand, and search by
+  delegation state;
 - `allowed_repo_roots` and narrower agent-control repository policy;
 - snapshot support for explicitly included ignored files;
 - parent PTY notifications and a persistent follow-up delivery queue;
@@ -119,7 +126,8 @@ Relevant constraints in the current implementation:
 - The handoff prompt is flattened to one line and typed into the child PTY after
   the child produces its first output (`write_bytes_after_first_output`).
 - `YVO_BIN`, `YVO_SESSION_ID`, `YVO_AGENT_ID`, `YVO_PROJECT_ID`,
-  `YVO_WORKTREE_PATH`, `YVO_BRANCH`, `YVO_PROVIDER`, and `YVO_AGENT_TITLE` are
+  `YVO_WORKTREE_PATH`, `YVO_BRANCH`, `YVO_PROVIDER`, `YVO_AGENT_TITLE`,
+  `YVO_AGENT_ROLE`, and `YVO_LAUNCH_MODE` are
   injected into agent PTYs.
 
 ### 1.2 Worktree creation
@@ -1129,7 +1137,9 @@ spacing rules.
 
 ### 10.4 Center pane and status line
 
-- The proposed compact role badge (`ORCH 3` / `DELEGATED`) is not implemented.
+- Orchestrator agents render a compact `ORCH` badge. Aggregate mission counts
+  and a separate `DELEGATED` badge are not implemented; delegated children are
+  already identified by their tree position.
 - The status line reports creation, completion, blocked/failed, cancellation,
   and integration events.
 - Child completion sets an info status, warning for `blocked`, and error for
@@ -1171,7 +1181,8 @@ Still needed for the full minimum UI:
 3. Add cancel/follow-up/integrate/open-result/retry actions directly on pending
    or completed delegation rows.
 4. Add the interactive `delegate-agent` modal, editable mission text,
-   collapse/expand, role badges, result viewer, and search by delegation state.
+   collapse/expand, aggregate mission badges, result viewer, and search by
+   delegation state.
 
 The diff pane, PR pane, macros, companion terminals, and existing theme
 structure need no new UI beyond consuming the frozen delegation base.
@@ -1225,6 +1236,13 @@ same_repo_default_base = "parent-head"
 # Default base mode for cross-repo delegations.
 # leading | ref
 cross_repo_default_base = "leading"
+
+# Provider launch profile for delegated workers. "none" uses plain args.
+delegated_agent_mode = "build"
+
+# Optional provider launch profile for orchestrator agents. Empty by default:
+# most plan/read-only profiles also block the delegation command.
+orchestrator_mode = ""
 
 # Allow explicit parent-snapshot delegations. Snapshotting copies the parent's
 # tracked and untracked, non-ignored files into a synthetic baseline commit.
@@ -1385,7 +1403,7 @@ On startup, reconcile every non-terminal delegation:
   implemented; the boundary is `allow_unregistered_repos`.
 - **The UI is partial.** Cancel and integrate are available from the palette;
   follow-up, result viewing, interactive delegation creation, mission text,
-  role badges, subtree collapse, and delegation-state search are not.
+  aggregate mission badges, subtree collapse, and delegation-state search are not.
 - **Parent notifications are not implemented.** A parent learns about a child
   only by polling or by being in `wait`; there is no parent PTY notification or
   inbox read command.
