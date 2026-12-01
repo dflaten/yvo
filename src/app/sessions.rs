@@ -3665,14 +3665,7 @@ impl App {
     }
 
     pub(crate) fn session_label(&self, session: &AgentSession) -> String {
-        if session.role.is_orchestrator() {
-            session.branch_name.clone()
-        } else {
-            session
-                .title
-                .clone()
-                .unwrap_or_else(|| session.branch_name.clone())
-        }
+        session.display_name()
     }
 
     /// If another session on the same worktree has a running PTY, detach it
@@ -4186,8 +4179,45 @@ mod tests {
         run_git(&["commit", "-m", "initial"]);
 
         let project = make_project_at("project-1", "fake", &repo.to_string_lossy());
-        let source = make_session("source", "codex", "/tmp/source");
+        let mut source = make_session("source", "codex", "/tmp/source");
+        source.group_id = Some("group-1".to_string());
         let mut app = test_app_with_sessions(vec![source.clone()], vec![project.clone()]);
+        let mut group =
+            crate::model::AgentGroup::new("source".to_string(), Some(source.id.clone()));
+        group.id = "group-1".to_string();
+        app.groups.push(group);
+        app.delegations.push(crate::model::Delegation {
+            id: "delegation-1".to_string(),
+            group_id: "group-1".to_string(),
+            parent_session_id: source.id.clone(),
+            child_session_id: None,
+            depth: 1,
+            iteration: 1,
+            title: "linked work".to_string(),
+            request_key: None,
+            brief_path: "/tmp/brief.md".to_string(),
+            project_id: None,
+            repo_path: None,
+            base_mode: crate::model::BaseMode::Leading,
+            base_ref: None,
+            base_label: None,
+            requested_name: Some("linked-work".to_string()),
+            provider: None,
+            launch_mode: Some("none".to_string()),
+            state: crate::model::DelegationState::Queued,
+            state_reason: None,
+            result_id: None,
+            result_status: None,
+            result_summary: None,
+            result_path: None,
+            error: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            started_at: None,
+            finished_at: None,
+            integrated_at: None,
+            integration_commit: None,
+        });
         app.config.providers.commands.insert(
             "fake".to_string(),
             crate::config::ProviderCommandConfig {
@@ -4229,6 +4259,14 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
         assert!(response.ok, "split-out failed: {response:?}");
+        assert_eq!(
+            app.delegations
+                .iter()
+                .find(|delegation| delegation.id == "delegation-1")
+                .and_then(|delegation| delegation.launch_mode.as_deref()),
+            Some("none"),
+            "an explicit --mode none must survive prepare so retry keeps it"
+        );
         let child = app
             .sessions
             .iter()

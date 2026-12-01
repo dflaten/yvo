@@ -2027,8 +2027,9 @@ pub(crate) fn related_group_label_for(sessions: &[AgentSession], group: &AgentGr
         && let Some(origin) = sessions.iter().find(|session| session.id == origin_id)
     {
         // A mission can span repositories, so its label is the origin agent's
-        // branch name rather than a project-scoped title.
-        return origin.branch_name.clone();
+        // branch name rather than a project-scoped title. Scratch missions have
+        // no repository branch and keep their title.
+        return origin.mission_name();
     }
     if group.label.trim().is_empty() {
         "Delegated work".to_string()
@@ -3161,11 +3162,7 @@ impl App {
             if let Some(pty) = self.providers.get(&session.id)
                 && let Some(pid) = pty.child_process_id()
             {
-                let title = if session.role.is_orchestrator() {
-                    session.branch_name.as_str()
-                } else {
-                    session.title.as_deref().unwrap_or(&session.branch_name)
-                };
+                let title = session.display_name();
                 let provider = session.provider.as_str();
                 targets.push((format!("Agent ({provider}): {title}"), pid));
             }
@@ -3683,17 +3680,9 @@ impl App {
     pub(crate) fn sort_sessions_by_name(&mut self) {
         let target = self.selected_left_target();
         self.sessions.sort_by(|a, b| {
-            let name_a = if a.role.is_orchestrator() {
-                a.branch_name.as_str()
-            } else {
-                a.title.as_deref().unwrap_or(&a.branch_name)
-            };
-            let name_b = if b.role.is_orchestrator() {
-                b.branch_name.as_str()
-            } else {
-                b.title.as_deref().unwrap_or(&b.branch_name)
-            };
-            name_a.to_lowercase().cmp(&name_b.to_lowercase())
+            a.display_name()
+                .to_lowercase()
+                .cmp(&b.display_name().to_lowercase())
         });
         self.rebuild_left_items();
         if let Some(target) = target {
@@ -5501,6 +5490,21 @@ mod tests {
 
         assert!(items.contains(&LeftItem::RelatedGroupLabel(0)));
         assert!(items.contains(&LeftItem::Session(0)));
+    }
+
+    #[test]
+    fn orchestrator_labels_use_the_branch_except_for_scratch_missions() {
+        let mut session = test_session("frontend-orchestrator", "frontend", 0);
+        session.role = crate::model::AgentRole::Orchestrator;
+        session.branch_name = "add-address-field".to_string();
+        session.title = Some("Address form work".to_string());
+
+        assert_eq!(session.display_name(), "add-address-field");
+        assert_eq!(session.mission_name(), "add-address-field");
+
+        session.project_id = SCRATCH_PROJECT_ID.to_string();
+        assert_eq!(session.display_name(), "Address form work");
+        assert_eq!(session.mission_name(), "Address form work");
     }
 
     #[test]

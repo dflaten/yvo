@@ -3438,6 +3438,16 @@ pub(crate) fn run_create_agent_job(
         }),
         _ => None,
     };
+    // A forked worker keeps the source session's launch profile. Orchestrator
+    // forks use the configured orchestrator profile instead.
+    let fork_source_launch_mode = match &request {
+        CreateAgentRequest::ForkSession { source_session, .. }
+            if !source_session.role.is_orchestrator() =>
+        {
+            source_session.launch_mode.clone()
+        }
+        _ => None,
+    };
     let (
         project,
         provider,
@@ -3992,7 +4002,7 @@ pub(crate) fn run_create_agent_job(
         .ok()
         .flatten()
     } else {
-        None
+        fork_source_launch_mode.clone()
     };
     let effective_launch_with_resume =
         launch_with_resume && provider_cfg.resume_args_for(None).is_some();
@@ -5410,7 +5420,7 @@ fn resolve_delegation_launch_mode(
     if provider_cfg.has_launch_mode(default_mode) {
         Ok(Some(default_mode.to_ascii_lowercase()))
     } else {
-        logger::debug(&format!(
+        logger::warn(&format!(
             "provider \"{provider_name}\" has no launch mode \"{default_mode}\"; launching with plain args"
         ));
         Ok(None)
@@ -7002,6 +7012,7 @@ mod tests {
         source_session.provider = ProviderKind::from_str("opencode");
         source_session.branch_name = "source-agent".to_string();
         source_session.title = Some("Source agent".to_string());
+        source_session.launch_mode = Some("build".to_string());
         source_session
             .provider_session_ids
             .insert("opencode".to_string(), "ses_source".to_string());
@@ -7038,9 +7049,10 @@ mod tests {
                         Some("ses_source")
                     );
                     assert_eq!(data.request.session.title, None);
+                    assert_eq!(data.request.session.launch_mode.as_deref(), Some("build"));
                     assert_eq!(
                         launch_args_for_request(&data.request),
-                        ["--session", "ses_source", "--fork"]
+                        ["--agent", "build", "--session", "ses_source", "--fork"]
                     );
                     break;
                 }

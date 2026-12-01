@@ -155,6 +155,18 @@ fn run_diff_raw(_current_raw: &str, current: &Config) -> Result<()> {
 }
 
 fn run_diff_summary(current: &Config) -> Result<()> {
+    let changes = diff_summary_changes(current);
+    if changes.is_empty() {
+        println!("config matches defaults — no differences");
+    } else {
+        for line in &changes {
+            println!("  {line}");
+        }
+    }
+    Ok(())
+}
+
+fn diff_summary_changes(current: &Config) -> Vec<String> {
     let defaults = Config::default();
     let mut changes = Vec::new();
 
@@ -246,6 +258,18 @@ fn run_diff_summary(current: &Config) -> Result<()> {
         "orchestration.cross_repo_default_base",
         &defaults.orchestration.cross_repo_default_base,
         &current.orchestration.cross_repo_default_base,
+    );
+    diff_str(
+        &mut changes,
+        "orchestration.delegated_agent_mode",
+        &defaults.orchestration.delegated_agent_mode,
+        &current.orchestration.delegated_agent_mode,
+    );
+    diff_str(
+        &mut changes,
+        "orchestration.orchestrator_mode",
+        &defaults.orchestration.orchestrator_mode,
+        &current.orchestration.orchestrator_mode,
     );
     diff_bool(
         &mut changes,
@@ -474,14 +498,7 @@ fn run_diff_summary(current: &Config) -> Result<()> {
         ));
     }
 
-    if changes.is_empty() {
-        println!("config matches defaults — no differences");
-    } else {
-        for line in &changes {
-            println!("  {line}");
-        }
-    }
-    Ok(())
+    changes
 }
 
 // ---------------------------------------------------------------------------
@@ -656,6 +673,9 @@ fn diff_providers(changes: &mut Vec<String>, defaults: &Config, current: &Config
                         "providers.{name}.command: {} -> {}",
                         default_cfg.command, current_cfg.command
                     ));
+                }
+                if default_cfg.launch_modes != current_cfg.launch_modes {
+                    changes.push(format!("providers.{name}.launch_modes: (changed)"));
                 }
             }
             None => {
@@ -2243,6 +2263,34 @@ mod tests {
         // Just verify it runs without error on defaults.
         let defaults = Config::default();
         run_diff_summary(&defaults).expect("diff summary");
+    }
+
+    #[test]
+    fn diff_summary_reports_launch_mode_changes() {
+        let mut current = Config::default();
+        current.orchestration.delegated_agent_mode = "none".to_string();
+        current
+            .providers
+            .commands
+            .get_mut("opencode")
+            .expect("opencode")
+            .launch_modes
+            .clear();
+
+        let changes = diff_summary_changes(&current);
+
+        assert!(
+            changes
+                .iter()
+                .any(|change| change.contains("orchestration.delegated_agent_mode")),
+            "orchestration mode change was not reported: {changes:?}"
+        );
+        assert!(
+            changes
+                .iter()
+                .any(|change| change.contains("providers.opencode.launch_modes")),
+            "provider launch mode change was not reported: {changes:?}"
+        );
     }
 
     #[test]

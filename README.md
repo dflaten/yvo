@@ -88,8 +88,9 @@ agent's own repository. The default same-repo base is the parent's HEAD; use
 
 Yvo creates the worktree, launches the child agent with a brief that points at a
 durable task file, and links the child to the parent. Delegated workers launch in
-build mode by default, even when the parent or provider otherwise defaults to a
-plan/read-only profile:
+the provider's build profile by default when that profile is configured, which
+keeps a child from inheriting a provider default of plan/read-only mode. Custom
+providers without a build profile fall back to plain provider args:
 
 ```toml
 [orchestration]

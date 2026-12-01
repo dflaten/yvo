@@ -713,7 +713,8 @@ impl App {
                 .provider
                 .as_ref()
                 .map(|provider| provider.as_str().to_string());
-            delegation.launch_mode = plan.launch_mode.clone();
+            // Keep the raw requested mode (including an explicit "none") so a
+            // retry does not silently fall back to the configured default.
             delegation.state = DelegationState::Preparing;
             delegation.state_reason = Some("creating the delegated worktree".to_string());
             delegation.updated_at = Utc::now();
@@ -873,14 +874,14 @@ impl App {
             {
                 return Ok(group);
             }
-            let mut group = AgentGroup::new(source.branch_name.clone(), Some(source.id.clone()));
+            let mut group = AgentGroup::new(source.mission_name(), Some(source.id.clone()));
             group.id = group_id.to_string();
             self.session_store.upsert_group(&group)?;
             self.groups.push(group.clone());
             return Ok(group);
         }
 
-        let group = AgentGroup::new(source.branch_name.clone(), Some(source.id.clone()));
+        let group = AgentGroup::new(source.mission_name(), Some(source.id.clone()));
         self.session_store.upsert_group(&group)?;
         self.session_store.set_session_group(
             &source.id,
@@ -1246,9 +1247,7 @@ impl App {
         self.refresh_after_left_selection_change(&previous);
         self.set_info(format!(
             "Switched to related agent \"{}\" in project \"{}\".",
-            next.title
-                .clone()
-                .unwrap_or_else(|| next.branch_name.clone()),
+            self.session_label(next),
             project_name
         ));
         Ok(())
@@ -1366,6 +1365,7 @@ impl App {
             depth: delegation.depth,
             iteration: delegation.iteration,
             provider: delegation.provider.clone(),
+            launch_mode: delegation.launch_mode.clone(),
             result_status: delegation.result_status.clone(),
             result_summary: delegation
                 .result_summary
@@ -2108,6 +2108,8 @@ impl App {
                 branch_name: session.branch_name.clone(),
                 worktree_path: session.worktree_path.clone(),
                 provider: session.provider.as_str().to_string(),
+                role: session.role.as_str().to_string(),
+                launch_mode: session.launch_mode.clone(),
                 status: session.status.as_str().to_string(),
                 is_origin: session.parent_session_id.is_none(),
             })

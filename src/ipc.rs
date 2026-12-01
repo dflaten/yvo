@@ -362,6 +362,8 @@ pub struct RelatedAgentInfo {
     pub branch_name: String,
     pub worktree_path: String,
     pub provider: String,
+    pub role: String,
+    pub launch_mode: Option<String>,
     pub status: String,
     pub is_origin: bool,
 }
@@ -385,6 +387,7 @@ pub struct DelegationInfo {
     pub depth: u32,
     pub iteration: u32,
     pub provider: Option<String>,
+    pub launch_mode: Option<String>,
     pub result_status: Option<String>,
     pub result_summary: Option<String>,
     pub result_path: Option<String>,

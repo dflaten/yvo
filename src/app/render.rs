@@ -517,12 +517,9 @@ fn left_section_separator_line(width: u16, theme: &Theme, label: &str) -> Line<'
 /// their title when one exists.
 fn delegated_session_label(session: &AgentSession, is_mission_root: bool) -> String {
     if is_mission_root {
-        session.branch_name.clone()
+        session.mission_name()
     } else {
-        session
-            .title
-            .clone()
-            .unwrap_or_else(|| session.branch_name.clone())
+        session.display_name()
     }
 }
 
@@ -1556,7 +1553,7 @@ impl App {
                     .sessions
                     .iter()
                     .find(|candidate| candidate.id == delegation.parent_session_id)
-                    .map(|parent| parent.branch_name.clone())
+                    .map(|parent| parent.mission_name())
                     .unwrap_or_else(|| "a parent agent".to_string());
                 Some((delegation, parent_label))
             })
@@ -8038,11 +8035,7 @@ impl App {
         let title = match self.selected_session() {
             Some(session) => {
                 let provider = capitalize(self.running_provider_for(session).as_str());
-                let name = if session.role.is_orchestrator() {
-                    session.branch_name.as_str()
-                } else {
-                    session.title.as_deref().unwrap_or(&session.branch_name)
-                };
+                let name = session.display_name();
                 let pr_suffix = self
                     .pr_statuses
                     .get(&session.id)

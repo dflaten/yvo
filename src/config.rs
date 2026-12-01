@@ -2079,17 +2079,41 @@ fn patch_launch_modes(tbl: &mut Table, modes: &BTreeMap<String, Vec<String>>) {
         tbl.remove("launch_modes");
         return;
     }
-    let mut table = Table::new();
+    // Convert an inline table to a standard table once, then mutate it in
+    // place so the documentation comment above the table and user comments
+    // inside it survive subsequent saves.
+    if !tbl.get("launch_modes").is_some_and(|item| item.is_table()) {
+        tbl.remove("launch_modes");
+    }
+    let table = tbl
+        .entry("launch_modes")
+        .or_insert_with(|| Item::Table(Table::new()))
+        .as_table_mut()
+        .expect("launch_modes must be a table");
+    let stale: Vec<String> = table
+        .iter()
+        .map(|(mode, _)| mode.to_string())
+        .filter(|mode| !modes.contains_key(mode))
+        .collect();
+    for mode in stale {
+        table.remove(&mode);
+    }
     for (mode, args) in modes {
+        if let Some(value) = table.get_mut(mode).and_then(Item::as_value_mut)
+            && let Some(existing) = value.as_array_mut()
+        {
+            existing.clear();
+            for arg in args {
+                existing.push(arg.as_str());
+            }
+            continue;
+        }
         let mut array = Array::new();
         for arg in args {
             array.push(arg.as_str());
         }
         table[mode] = toml_edit::value(array);
     }
-    // Replace the table wholesale so removing a mode also removes its key.
-    tbl.remove("launch_modes");
-    tbl.insert("launch_modes", Item::Table(table));
 }
 
 fn patch_session_discovery(tbl: &mut Table, discovery: Option<&SessionDiscoveryConfig>) {
@@ -2798,7 +2822,23 @@ fn render_launch_modes_config(out: &mut String, name: &str, modes: &BTreeMap<Str
     );
     out.push_str(&format!("[providers.{name}.launch_modes]\n"));
     for (mode, args) in modes {
-        out.push_str(&format!("{mode} = {}\n", render_string_list(args)));
+        out.push_str(&format!(
+            "{} = {}\n",
+            render_toml_key(mode),
+            render_string_list(args)
+        ));
+    }
+}
+
+fn render_toml_key(key: &str) -> String {
+    if !key.is_empty()
+        && key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+    {
+        key.to_string()
+    } else {
+        format!("\"{}\"", escape_toml_string(key))
     }
 }
 
@@ -5388,6 +5428,48 @@ session_discovery = { strategy = "json", roots = ["/tmp/sessions"] }
 
         assert!(!ensure_stock_launch_modes(&mut doc));
         assert!(doc["providers"]["opencode"].get("launch_modes").is_none());
+    }
+
+    #[test]
+    fn render_launch_modes_quotes_non_bare_keys() {
+        let modes = BTreeMap::from([("read only".to_string(), vec!["--read".to_string()])]);
+        let mut rendered = String::new();
+        render_launch_modes_config(&mut rendered, "example", &modes);
+
+        assert!(rendered.contains("\"read only\" = [\"--read\"]"));
+    }
+
+    #[test]
+    fn patch_providers_preserves_launch_mode_comments() {
+        let mut doc: DocumentMut = r#"
+            [providers.example]
+            command = "example"
+            args = []
+
+            # This comment documents the launch profiles.
+            [providers.example.launch_modes]
+            # Keep the build note.
+            build = ["--old"]
+        "#
+        .parse()
+        .expect("parse provider");
+
+        let mut providers = ProvidersConfig::default();
+        providers.commands.insert(
+            "example".to_string(),
+            ProviderCommandConfig {
+                command: "example".to_string(),
+                launch_modes: provider_launch_modes(&[("build", &["--new"])]),
+                ..Default::default()
+            },
+        );
+        patch_providers(&mut doc, &providers);
+
+        let rendered = doc.to_string();
+        assert!(rendered.contains("# This comment documents the launch profiles."));
+        assert!(rendered.contains("# Keep the build note."));
+        assert!(rendered.contains("--new"));
+        assert!(!rendered.contains("--old"));
     }
 
     #[test]

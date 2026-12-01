@@ -507,6 +507,7 @@ Other options:
 --brief-file <path|->     Brief file; staged on disk outside the socket
 --name <branch>           Branch and worktree name
 --provider <name>         Provider override
+--mode <name>             Provider launch profile for the child ("none" disables)
 --request-key <key>       Idempotency key (defaults to the branch name)
 --wait-for-launch         Block until the child is running or has failed
 --no-wait                 Explicitly return after queue acceptance (default)
