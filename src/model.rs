@@ -364,7 +364,7 @@ impl AgentSession {
         }
     }
 
-    /// Label for a mission root and its Delegated work heading.
+    /// Label for a mission root and its Orchestrated work heading.
     ///
     /// Repository missions use the branch name so the label stays repo-neutral.
     /// A scratch mission has no repository branch and keeps its title.

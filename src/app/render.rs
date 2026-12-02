@@ -274,7 +274,7 @@ fn collapsed_project_icon(has_visible_sessions: bool, collapsed: bool) -> &'stat
 
 /// Whether two consecutive session rows belong to the same visual group.
 ///
-/// Sessions in the Delegated work section are grouped by their group id;
+/// Sessions in the Orchestrated work section are grouped by their group id;
 /// sessions in the project tree are grouped by their project id. Rows from
 /// different containers end the current connector run.
 fn session_rows_share_container(
@@ -380,7 +380,7 @@ fn related_session_row_is_last(
 
 /// The trailing `⇄ N` badge for a plain project-tree session row.
 ///
-/// Origins and split-out members are rendered inside the Delegated work
+/// Origins and split-out members are rendered inside the Orchestrated work
 /// section, so they never carry this badge; it only belongs on a session that
 /// is still shown under its project header.
 fn project_tree_related_badge_count(
@@ -510,7 +510,7 @@ fn left_section_separator_line(width: u16, theme: &Theme, label: &str) -> Line<'
     ])
 }
 
-/// Display label for a session inside Delegated work.
+/// Display label for a session inside Orchestrated work.
 ///
 /// Mission roots span repositories, so they use the branch (agent) name and
 /// ignore both the project name and any display title. Delegated children keep
@@ -523,7 +523,7 @@ fn delegated_session_label(session: &AgentSession, is_mission_root: bool) -> Str
     }
 }
 
-/// The repository-name prefix on a Delegated work child row.
+/// The repository-name prefix on an Orchestrated work child row.
 ///
 /// Child rows carry this prefix so the user can tell which repo each agent
 /// belongs to. It uses the same body-text color as the project tree so the repo
@@ -1003,7 +1003,7 @@ impl App {
         };
         let projects_focused = focused && self.left_section == LeftSection::Projects;
         // Only split-out members count toward a project's related badge. Origins
-        // are the heading of their Delegated work group, so counting them here
+        // are the heading of their Orchestrated work group, so counting them here
         // would put a `⇄ 1` badge on a project that is listed as having no
         // agents.
         let related_counts: HashMap<String, usize> = self
@@ -1337,7 +1337,7 @@ impl App {
                 LeftItem::RelatedSeparator => ListItem::new(left_section_separator_line(
                     projects_inner_width,
                     &self.theme,
-                    "Delegated work",
+                    "Orchestrated work",
                 )),
                 LeftItem::RelatedGroupLabel(group_index) => {
                     let group = &self.groups[*group_index];
@@ -9622,7 +9622,7 @@ mod tests {
 
         assert!(
             !has_visible_sessions,
-            "the origin moved into Delegated work, so its project has no visible sessions"
+            "the origin moved into Orchestrated work, so its project has no visible sessions"
         );
         assert_eq!(collapsed_project_icon(has_visible_sessions, false), "▸");
         assert_eq!(collapsed_project_icon(has_visible_sessions, true), "▸");
@@ -9720,7 +9720,7 @@ mod tests {
         assert_eq!(
             project_tree_related_badge_count(&sessions[1], &sessions, &related_group_ids),
             None,
-            "split-out members are already inside Delegated work"
+            "split-out members are already inside Orchestrated work"
         );
     }
 
@@ -9733,8 +9733,12 @@ mod tests {
             "────────── Scratch ───────────"
         );
         assert_eq!(
-            line_text(&left_section_separator_line(30, &theme, "Delegated work")),
-            "─────── Delegated work ───────"
+            line_text(&left_section_separator_line(
+                30,
+                &theme,
+                "Orchestrated work"
+            )),
+            "───── Orchestrated work ──────"
         );
     }
 
@@ -9777,7 +9781,7 @@ mod tests {
         assert_ne!(
             span.style.fg,
             Some(theme.hint_dim_desc_fg),
-            "repo names in Delegated work must not be faded like hint text"
+            "repo names in Orchestrated work must not be faded like hint text"
         );
     }
 

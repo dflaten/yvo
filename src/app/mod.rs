@@ -1929,7 +1929,7 @@ pub(crate) fn related_group_indices(
     indices
 }
 
-/// Whether a group currently has work that belongs in Delegated work: a
+/// Whether a group currently has work that belongs in Orchestrated work: a
 /// split-out child session, or an active/interrupted delegation that has not
 /// produced a session yet.
 pub(crate) fn group_has_delegated_work(
@@ -1968,7 +1968,7 @@ pub(crate) fn related_group_indices_with_pending(
 }
 
 /// The ids of groups that currently have at least one split-out child and
-/// therefore render under the Delegated work section.
+/// therefore render under the Orchestrated work section.
 pub(crate) fn related_section_group_ids<'a>(
     groups: &'a [AgentGroup],
     related_groups: &[usize],
@@ -1979,7 +1979,7 @@ pub(crate) fn related_section_group_ids<'a>(
         .collect()
 }
 
-/// Whether a session is displayed under Delegated work instead of its
+/// Whether a session is displayed under Orchestrated work instead of its
 /// project tree.
 pub(crate) fn session_in_related_section(
     session: &AgentSession,
@@ -1992,7 +1992,7 @@ pub(crate) fn session_in_related_section(
 }
 
 /// Whether a project still has at least one session rendered under its own
-/// project header. Delegated work origins and split-out members live in their
+/// project header. Orchestrated work origins and split-out members live in their
 /// own section, so they do not count as visible project sessions.
 pub(crate) fn project_has_visible_sessions(
     sessions: &[AgentSession],
@@ -2032,7 +2032,7 @@ pub(crate) fn related_group_label_for(sessions: &[AgentSession], group: &AgentGr
         return origin.mission_name();
     }
     if group.label.trim().is_empty() {
-        "Delegated work".to_string()
+        "Orchestrated work".to_string()
     } else {
         group.label.clone()
     }
@@ -3574,7 +3574,7 @@ impl App {
     /// Rebuild the sidebar while keeping the selected row stable by identity.
     ///
     /// Delegation lifecycle changes can move an origin between the project
-    /// tree and Delegated work, or add/remove pending rows, which shifts every
+    /// tree and Orchestrated work, or add/remove pending rows, which shifts every
     /// index below the change. Index-only selection would silently jump to a
     /// different agent.
     pub(crate) fn rebuild_left_items_preserving_selection(&mut self) {

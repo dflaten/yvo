@@ -1487,7 +1487,7 @@ fn config_schema(generate_commit_key: &str) -> Vec<ConfigEntry> {
         ConfigEntry::Field {
             key: "pr_section_show_related",
             comment: Some(CommentSource::Static(
-                "# Include PRs from other agents in the same Delegated work group\n# in the right-pane Pull Requests section.",
+                "# Include PRs from other agents in the same Orchestrated work group\n# in the right-pane Pull Requests section.",
             )),
             value_fn: |c| FieldValue::Bool(c.ui.pr_section_show_related),
         },
