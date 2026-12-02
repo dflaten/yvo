@@ -6707,7 +6707,7 @@ mod tests {
         project.path = paths.scratch_root().to_string_lossy().to_string();
         project.default_provider = ProviderKind::from_str("opencode");
         let mut config = Config::default();
-        config.orchestration.orchestrator_mode = "plan".to_string();
+        config.orchestration.orchestrator_mode = "build".to_string();
         config
             .providers
             .commands
@@ -6734,7 +6734,7 @@ mod tests {
                 WorkerEvent::AgentLaunchReady(data) => {
                     let session = &data.request.session;
                     assert!(session.role.is_orchestrator());
-                    assert_eq!(session.launch_mode.as_deref(), Some("plan"));
+                    assert_eq!(session.launch_mode.as_deref(), Some("build"));
                     assert!(
                         data.request
                             .env
@@ -7052,7 +7052,7 @@ mod tests {
                     assert_eq!(data.request.session.launch_mode.as_deref(), Some("build"));
                     assert_eq!(
                         launch_args_for_request(&data.request),
-                        ["--agent", "build", "--session", "ses_source", "--fork"]
+                        ["--session", "ses_source", "--fork"]
                     );
                     break;
                 }

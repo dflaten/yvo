@@ -96,10 +96,17 @@ providers without a build profile fall back to plain provider args:
 [orchestration]
 delegated_agent_mode = "build"
 
-[providers.opencode.launch_modes]
-build = ["--agent", "build"]
-plan = ["--agent", "plan"]
+[providers.codex.launch_modes]
+build = ["--sandbox", "workspace-write", "--ask-for-approval", "never"]
+plan = ["--sandbox", "read-only"]
 ```
+
+OpenCode's full-screen TUI selects its agent in-app with `/agents` or Shift+Tab
+and has no `--agent` flag on the root command in OpenCode 2, so yvo's OpenCode
+`build` profile is an empty no-op that starts the default build agent. Set
+`default_agent` in `opencode.json` if you want OpenCode to start in `plan`. That
+setting also wins over yvo's build profile, so leave it unset or set it to
+`build` when delegated workers need to edit.
 
 Use `--mode build` on `yvo agent delegate` to select it explicitly, or
 `--mode none` to launch with plain provider args. An agent created with the

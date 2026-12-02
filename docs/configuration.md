@@ -102,10 +102,17 @@ result_max_bytes = 262144
 Launch profiles live on each provider:
 
 ```toml
-[providers.opencode.launch_modes]
-build = ["--agent", "build"]
-plan = ["--agent", "plan"]
+[providers.codex.launch_modes]
+build = ["--sandbox", "workspace-write", "--ask-for-approval", "never"]
+plan = ["--sandbox", "read-only"]
 ```
+
+OpenCode 2's full-screen TUI has no `--agent` flag on the root command and
+selects its agent in-app with `/agents` or Shift+Tab. Yvo therefore ships an
+empty OpenCode `build` profile that starts the default build agent. Set
+`default_agent` in `opencode.json` to change that default. The setting also
+wins over yvo's build profile, so leave it unset or set it to `build` when
+delegated workers need to edit.
 
 Yvo appends the selected profile's args after `args` and before resume/fork args.
 Keep mode-defining flags here rather than in `args` so `--mode` can override
