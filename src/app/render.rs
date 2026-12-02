@@ -2300,14 +2300,6 @@ impl App {
             return;
         }
 
-        if self
-            .selected_session()
-            .is_some_and(|session| session.is_scratch())
-        {
-            self.render_scratch_workspace_pane(frame, area);
-            return;
-        }
-
         let focused = self.focus == FocusPane::Files;
 
         let pr_rows = self.selected_pr_section_rows();
@@ -2329,6 +2321,16 @@ impl App {
             }
         } else {
             self.mouse_layout.pr_list = None;
+        }
+
+        // A scratch mission root has no worktree of its own, but its delegated
+        // children still have PRs worth showing above the workspace info pane.
+        if self
+            .selected_session()
+            .is_some_and(|session| session.is_scratch())
+        {
+            self.render_scratch_workspace_pane(frame, area);
+            return;
         }
 
         let session_id = self.selected_session().map(|session| session.id.as_str());

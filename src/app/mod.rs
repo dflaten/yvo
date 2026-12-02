@@ -3786,11 +3786,19 @@ impl App {
     /// workspaces are not git repositories, so the diff pane is hidden by
     /// default (and can be opted back in via config for the info pane).
     pub(crate) fn right_pane_hidden(&self) -> bool {
-        self.right_hidden
-            || (self.config.ui.hide_scratch_right_pane
-                && self
-                    .selected_project()
-                    .is_some_and(|project| project.is_scratch()))
+        if self.right_hidden {
+            return true;
+        }
+        if !self.config.ui.hide_scratch_right_pane
+            || !self
+                .selected_project()
+                .is_some_and(|project| project.is_scratch())
+        {
+            return false;
+        }
+        // Keep the scratch pane hidden unless the mission rollup has PRs to
+        // show; then the right pane is the only place they can appear.
+        self.selected_pr_section_rows().is_empty()
     }
 
     /// Keeps pane focus valid when the right pane is hidden for the current

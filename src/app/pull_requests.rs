@@ -333,6 +333,20 @@ impl App {
         self.pull_requests.get(&key).cloned()
     }
 
+    /// The mission that owns this session. Normally the session carries the
+    /// group id, but a mission root can still be found through the group's
+    /// origin pointer if its own id was never persisted.
+    fn mission_group_id_for_session(&self, session: &AgentSession) -> Option<String> {
+        if let Some(group_id) = session.group_id.as_deref() {
+            return Some(group_id.to_string());
+        }
+        let origin_id = session.id.as_str();
+        self.groups
+            .iter()
+            .find(|group| group.origin_session_id.as_deref() == Some(origin_id))
+            .map(|group| group.id.clone())
+    }
+
     pub(crate) fn pr_section_rows_for_session(&self, session: &AgentSession) -> Vec<PrSectionRow> {
         self.pr_section_rows_for_session_with_related(
             session,
@@ -345,9 +359,6 @@ impl App {
         session: &AgentSession,
         include_related: bool,
     ) -> Vec<PrSectionRow> {
-        if session.is_scratch() {
-            return Vec::new();
-        }
         let Some(current) = self.current_pr_key_for_session(&session.id, &session.branch_name)
         else {
             return self.related_pr_rows(session, include_related);
@@ -488,7 +499,7 @@ impl App {
         if !include_related {
             return Vec::new();
         }
-        let Some(group_id) = session.group_id.as_deref() else {
+        let Some(group_id) = self.mission_group_id_for_session(session) else {
             return Vec::new();
         };
         let mut rows = Vec::new();
@@ -496,7 +507,7 @@ impl App {
         let mut members = self
             .pr_view_sessions()
             .filter(|member| {
-                member.id != session.id && member.group_id.as_deref() == Some(group_id)
+                member.id != session.id && member.group_id.as_deref() == Some(group_id.as_str())
             })
             .collect::<Vec<_>>();
         members.sort_by_key(|member| self.project_name_for_session(member));
