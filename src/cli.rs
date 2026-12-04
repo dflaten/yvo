@@ -2304,7 +2304,7 @@ mod tests {
             .commands
             .get_mut("opencode")
             .expect("opencode")
-            .initial_prompt_args = Some(Vec::new());
+            .initial_prompt_args = Some(vec!["--prompt".to_string(), "{prompt}".to_string()]);
 
         let changes = diff_summary_changes(&current);
 

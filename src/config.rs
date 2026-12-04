@@ -789,12 +789,14 @@ pub fn ensure_config(paths: &YvoPaths) -> Result<Config> {
     let retired_changed = prune_retired_providers(&mut doc);
     let opencode_resume_changed = disable_unsafe_stock_opencode_resume(&mut doc);
     let opencode_launch_modes_changed = repair_opencode_launch_modes(&mut doc);
+    let opencode_initial_prompt_changed = repair_opencode_initial_prompt_args(&mut doc);
     let initial_prompt_args_changed = ensure_stock_initial_prompt_args(&mut doc);
     let launch_modes_changed = ensure_stock_launch_modes(&mut doc);
     if deprecations_changed
         || retired_changed
         || opencode_resume_changed
         || opencode_launch_modes_changed
+        || opencode_initial_prompt_changed
         || initial_prompt_args_changed
         || launch_modes_changed
     {
@@ -1139,21 +1141,19 @@ fn ensure_stock_launch_modes(doc: &mut DocumentMut) -> bool {
 }
 
 /// Add stock `initial_prompt_args` to existing provider blocks that still use
-/// the stock command, args, and launch modes. A provider customized in any of
-/// those fields is left untouched so yvo never starts sending a prompt through
-/// flags the CLI may not support or duplicates a prompt flag already present in
-/// a custom launch mode. Returns whether the document changed.
+/// the stock command, args, and launch modes. An empty stock list is written
+/// explicitly so a provider that relies on typed delivery (such as OpenCode)
+/// documents how its initial prompt is delivered. A provider customized in any
+/// of those fields is left untouched so yvo never starts sending a prompt
+/// through flags the CLI may not support or duplicates a prompt flag already
+/// present in a custom launch mode. Returns whether the document changed.
 fn ensure_stock_initial_prompt_args(doc: &mut DocumentMut) -> bool {
     let Some(providers) = doc.get_mut("providers").and_then(Item::as_table_mut) else {
         return false;
     };
     let mut changed = false;
     for (name, stock) in default_provider_commands() {
-        let Some(stock_args) = stock
-            .initial_prompt_args
-            .as_ref()
-            .filter(|args| !args.is_empty())
-        else {
+        let Some(stock_args) = stock.initial_prompt_args.as_ref() else {
             continue;
         };
         let Some(table) = providers.get_mut(name).and_then(Item::as_table_mut) else {
@@ -1171,17 +1171,7 @@ fn ensure_stock_initial_prompt_args(doc: &mut DocumentMut) -> bool {
         if !parsed.launch_modes.is_empty() && parsed.launch_modes != stock.launch_modes {
             continue;
         }
-        let mut args = Array::new();
-        for arg in stock_args {
-            args.push(arg.as_str());
-        }
-        table.insert("initial_prompt_args", toml_edit::value(args));
-        if let Some(mut key) = table.key_mut("initial_prompt_args") {
-            key.leaf_decor_mut().set_prefix(
-                "# Optional args for launching a fresh interactive session with an initial prompt.\n\
-                 # At least one arg must contain {prompt}. Set this to [] to type the prompt after startup.\n",
-            );
-        }
+        set_initial_prompt_args(table, stock_args);
         changed = true;
     }
     changed
@@ -1215,6 +1205,63 @@ fn repair_opencode_launch_modes(doc: &mut DocumentMut) -> bool {
     }
     patch_launch_modes(table, &stock_opencode().launch_modes);
     true
+}
+
+/// The stock OpenCode `initial_prompt_args` yvo shipped when handoff prompts
+/// moved to provider launch args. OpenCode's `--prompt` path can create a
+/// session on the built-in `build` agent before the configured agents finish
+/// loading, so an untouched block is repaired to typed delivery.
+fn unsafe_stock_opencode_initial_prompt_args() -> Vec<String> {
+    vec!["--prompt".to_string(), "{prompt}".to_string()]
+}
+
+/// Replace the unsafe stock OpenCode initial-prompt flags with typed delivery
+/// while preserving a customized OpenCode block. Returns whether the document
+/// changed.
+fn repair_opencode_initial_prompt_args(doc: &mut DocumentMut) -> bool {
+    let Some(providers) = doc.get_mut("providers").and_then(Item::as_table_mut) else {
+        return false;
+    };
+    let Some(table) = providers.get_mut("opencode").and_then(Item::as_table_mut) else {
+        return false;
+    };
+    let Some(parsed) = provider_table_config(table) else {
+        return false;
+    };
+    if parsed.initial_prompt_args.as_deref()
+        != Some(unsafe_stock_opencode_initial_prompt_args().as_slice())
+    {
+        return false;
+    }
+    let stock = stock_opencode();
+    if parsed.command != stock.command
+        || parsed.args != stock.args
+        || parsed.launch_modes != stock.launch_modes
+        || parsed.resume_args != stock.resume_args
+        || parsed.fork_args != stock.fork_args
+        || parsed.oneshot_args != stock.oneshot_args
+        || parsed.oneshot_output != stock.oneshot_output
+        || parsed.install_hint != stock.install_hint
+        || parsed.forward_scroll != stock.forward_scroll
+    {
+        return false;
+    }
+    set_initial_prompt_args(table, &[]);
+    true
+}
+
+fn set_initial_prompt_args(table: &mut Table, args: &[String]) {
+    let mut array = Array::new();
+    for arg in args {
+        array.push(arg.as_str());
+    }
+    table.insert("initial_prompt_args", toml_edit::value(array));
+    if let Some(mut key) = table.key_mut("initial_prompt_args") {
+        key.leaf_decor_mut().set_prefix(
+            "# Optional args for launching a fresh interactive session with an initial prompt.\n\
+             # At least one arg must contain {prompt}. Set this to [] to type the prompt after startup.\n",
+        );
+    }
 }
 
 /// Parse a `[providers.<name>]` table (as it appears in config.toml) into a
@@ -2795,7 +2842,12 @@ fn stock_opencode() -> ProviderCommandConfig {
             "--fork".to_string(),
         ]),
         resume_wait_timeout_ms: None,
-        initial_prompt_args: Some(vec!["--prompt".to_string(), "{prompt}".to_string()]),
+        // OpenCode 2 can create a `--prompt` session on the built-in `build`
+        // agent before its configured agents finish loading, which ignores the
+        // user's `default_agent` and custom agents. Launch it the same way a
+        // plain `opencode` session starts and type the initial prompt after the
+        // TUI is ready instead.
+        initial_prompt_args: Some(Vec::new()),
         oneshot_args: vec!["run".to_string(), "{prompt}".to_string()],
         oneshot_output: OneshotOutput::Stdout,
         install_hint: Some("curl -fsSL https://opencode.ai/install | bash".to_string()),
@@ -4225,7 +4277,8 @@ dangerous = true
         assert_eq!(args("codex"), Some(vec!["{prompt}".to_string()]));
         assert_eq!(
             args("opencode"),
-            Some(vec!["--prompt".to_string(), "{prompt}".to_string()])
+            Some(Vec::new()),
+            "OpenCode uses typed delivery so its configured default agent finishes loading first"
         );
         assert_eq!(
             args("copilot"),
@@ -4313,14 +4366,54 @@ dangerous = true
     fn renderer_documents_initial_prompt_args() {
         let rendered = render_default_config();
         assert!(rendered.contains("initial_prompt_args = [\"{prompt}\"]"));
-        assert!(rendered.contains("initial_prompt_args = [\"--prompt\", \"{prompt}\"]"));
+        assert!(rendered.contains("initial_prompt_args = []"));
         assert!(rendered.contains("initial_prompt_args = [\"-i\", \"{prompt}\"]"));
+        assert!(!rendered.contains("initial_prompt_args = [\"--prompt\", \"{prompt}\"]"));
 
         let parsed: Config = toml::from_str(&rendered).expect("rendered config should parse");
         let opencode = parsed.providers.get("opencode").expect("opencode");
+        assert_eq!(opencode.initial_prompt_args, Some(Vec::new()));
+    }
+
+    #[test]
+    fn repair_opencode_initial_prompt_args_rewrites_the_unsafe_stock_flags() {
+        let mut rendered = String::new();
+        let mut unsafe_stock = stock_opencode();
+        unsafe_stock.initial_prompt_args = Some(unsafe_stock_opencode_initial_prompt_args());
+        render_provider_config(&mut rendered, "opencode", &unsafe_stock);
+        let mut doc: DocumentMut = rendered.parse().expect("parse provider");
+
+        assert!(repair_opencode_initial_prompt_args(&mut doc));
+
+        let parsed = provider_table_config(
+            doc["providers"]["opencode"]
+                .as_table()
+                .expect("opencode table"),
+        )
+        .expect("parse repaired provider");
+        assert_eq!(parsed.initial_prompt_args, Some(Vec::new()));
+    }
+
+    #[test]
+    fn repair_opencode_initial_prompt_args_leaves_a_customized_block_alone() {
+        let mut rendered = String::new();
+        let mut customized = stock_opencode();
+        customized.command = "my-opencode-wrapper".to_string();
+        customized.initial_prompt_args = Some(unsafe_stock_opencode_initial_prompt_args());
+        render_provider_config(&mut rendered, "opencode", &customized);
+        let mut doc: DocumentMut = rendered.parse().expect("parse provider");
+
+        assert!(!repair_opencode_initial_prompt_args(&mut doc));
+
+        let parsed = provider_table_config(
+            doc["providers"]["opencode"]
+                .as_table()
+                .expect("opencode table"),
+        )
+        .expect("parse preserved provider");
         assert_eq!(
-            opencode.initial_prompt_args,
-            Some(vec!["--prompt".to_string(), "{prompt}".to_string()])
+            parsed.initial_prompt_args,
+            Some(unsafe_stock_opencode_initial_prompt_args())
         );
     }
 
@@ -4341,7 +4434,7 @@ dangerous = true
                 .get("opencode")
                 .expect("opencode")
                 .initial_prompt_args,
-            Some(vec!["--prompt".to_string(), "{prompt}".to_string()])
+            Some(Vec::new())
         );
     }
 
@@ -4387,7 +4480,7 @@ forward_scroll = true
                 .get("opencode")
                 .expect("opencode")
                 .initial_prompt_args,
-            Some(vec!["--prompt".to_string(), "{prompt}".to_string()])
+            Some(Vec::new())
         );
     }
 
@@ -6021,14 +6114,45 @@ session_discovery = { strategy = "json", roots = ["/tmp/sessions"] }
 
         let saved = std::fs::read_to_string(&paths.config_path).expect("read config");
         assert!(saved.contains("[providers.opencode.launch_modes]"));
-        assert!(saved.contains("initial_prompt_args = [\"--prompt\", \"{prompt}\"]"));
+        assert!(saved.contains("initial_prompt_args = []"));
         let loaded: Config = toml::from_str(&saved).expect("parse saved config");
         let opencode = loaded.providers.get("opencode").expect("opencode");
-        assert_eq!(
-            opencode.initial_prompt_args,
-            Some(vec!["--prompt".to_string(), "{prompt}".to_string()])
-        );
+        assert_eq!(opencode.initial_prompt_args, Some(Vec::new()));
         assert_eq!(opencode.launch_modes, stock_opencode().launch_modes);
+    }
+
+    #[test]
+    fn ensure_config_repairs_unsafe_stock_opencode_initial_prompt_args() {
+        use tempfile::tempdir;
+        let tmp = tempdir().expect("tempdir");
+        let paths = YvoPaths {
+            config_path: tmp.path().join("config.toml"),
+            sessions_db_path: tmp.path().join("sessions.sqlite3"),
+            worktrees_root: tmp.path().join("worktrees"),
+            control_socket_path: tmp.path().to_path_buf().join("yvo.sock"),
+            lock_path: tmp.path().join("yvo.lock"),
+            root: tmp.path().to_path_buf(),
+        };
+        let mut stock = stock_opencode();
+        stock.initial_prompt_args = Some(unsafe_stock_opencode_initial_prompt_args());
+        let mut rendered = String::new();
+        render_provider_config(&mut rendered, "opencode", &stock);
+        std::fs::write(&paths.config_path, rendered).expect("seed unsafe provider");
+
+        ensure_config(&paths).expect("load config");
+
+        let saved = std::fs::read_to_string(&paths.config_path).expect("read config");
+        assert!(saved.contains("initial_prompt_args = []"));
+        assert!(!saved.contains("initial_prompt_args = [\"--prompt\""));
+        let loaded: Config = toml::from_str(&saved).expect("parse saved config");
+        assert_eq!(
+            loaded
+                .providers
+                .get("opencode")
+                .expect("opencode")
+                .initial_prompt_args,
+            Some(Vec::new())
+        );
     }
 
     #[test]

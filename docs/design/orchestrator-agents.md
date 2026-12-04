@@ -124,11 +124,14 @@ Relevant constraints in the current implementation:
 - `split_out_in_flight` and `create_agent_in_flight` are global booleans, so only
   one related worktree can be created at a time.
 - The handoff prompt is delivered through the provider's configured
-  `initial_prompt_args` when available for fresh creates (for example OpenCode
-  `--prompt`, Codex's and Claude's positional prompt, or Copilot's `-i`).
-  Providers without a matching flag, plus resume and fork launches, fall back to
-  a flattened one-line prompt typed into the child PTY after first output
-  (`write_bytes_after_first_output`).
+  `initial_prompt_args` when available for fresh creates (for example Codex's
+  and Claude's positional prompt, or Copilot's `-i`). Providers without a
+  matching flag, plus resume and fork launches, fall back to a flattened
+  one-line prompt typed into the child PTY after first output
+  (`write_bytes_after_first_output`). OpenCode is intentionally in the typed
+  group: its `--prompt` path can create a session on the built-in `build` agent
+  before configured agents finish loading, which bypasses `default_agent` and
+  custom agents.
 - `YVO_BIN`, `YVO_SESSION_ID`, `YVO_AGENT_ID`, `YVO_PROJECT_ID`,
   `YVO_WORKTREE_PATH`, `YVO_BRANCH`, `YVO_PROVIDER`, `YVO_AGENT_TITLE`,
   `YVO_AGENT_ROLE`, and `YVO_LAUNCH_MODE` are
@@ -169,7 +172,9 @@ child's diff. A delegation-aware diff base is required.
 - Prompt delivery is fragile when a provider has no initial-prompt flag: a
   first-run trust prompt can eat the typed text, and the prompt must fit the
   socket limit and survive newline flattening. Providers that declare
-  `initial_prompt_args` avoid the typed path for fresh launches.
+  `initial_prompt_args` avoid the typed path for fresh launches. OpenCode opts
+  into typed delivery instead, because its `--prompt` path can race its agent
+  catalog and start the session on the built-in `build` agent.
 
 ---
 
@@ -275,9 +280,11 @@ first-class.
   mutations, policy checks, and persistence.
 - **Data plane:** the child's PTY. For fresh launches, yvo delivers the initial
   prompt through the provider's configured `initial_prompt_args` when available
-  and otherwise types it into the PTY; resume and fork launches always use the
-  typed path. Follow-ups are typed exactly like a user would. Yvo never parses
-  provider output for correctness.
+  and otherwise types it into the PTY. OpenCode is typed even though it has a
+  `--prompt` flag, so its configured default agent loads before the session is
+  created. Resume and fork launches always use the typed path. Follow-ups are
+  typed exactly like a user would. Yvo never parses provider output for
+  correctness.
 - **Durable side channel:** briefs, results, and inboxes live under
   `<config_dir>/delegations/`. They survive a missed socket callback and keep
   large prompts out of the 256 KiB control message limit.

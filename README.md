@@ -106,7 +106,12 @@ and has no `--agent` flag on the root command in OpenCode 2, so yvo's OpenCode
 `build` profile is an empty no-op that starts the default build agent. Set
 `default_agent` in `opencode.json` if you want OpenCode to start in `plan`. That
 setting also wins over yvo's build profile, so leave it unset or set it to
-`build` when delegated workers need to edit.
+`build` when delegated workers need to edit. Yvo also leaves OpenCode's
+`--prompt` flag unused: OpenCode can create a `--prompt` session on its built-in
+`build` agent before your configured agents finish loading, so yvo launches
+OpenCode bare and types the handoff prompt after the TUI starts. That keeps
+custom agents and `default_agent` in effect for Starting Point and delegated
+sessions.
 
 Use `--mode build` on `yvo agent delegate` to select it explicitly, or
 `--mode none` to launch with plain provider args. An agent created with the
