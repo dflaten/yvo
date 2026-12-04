@@ -6802,8 +6802,14 @@ mod tests {
                             );
                             assert!(prompt.contains("You may write mission notes"));
                             let args = launch_args_for_request(&data.request);
-                            assert_eq!(args[args.len() - 2], "--prompt");
-                            assert_eq!(args[args.len() - 1], one_line_prompt(prompt));
+                            assert!(
+                                args.is_empty(),
+                                "stock OpenCode must launch bare and receive the contract through typed delivery"
+                            );
+                            assert!(
+                                initial_prompt_args_for_request(&data.request).is_none(),
+                                "stock OpenCode must not pass --prompt before its configured agents load"
+                            );
                         }
                         _ => panic!("expected create launch"),
                     }
