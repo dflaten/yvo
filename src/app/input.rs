@@ -4701,11 +4701,11 @@ impl App {
                             self.toggle_focused_name_new_agent_checkbox();
                             return Ok(false);
                         }
-                    } else if let PromptState::NameNewAgent { focus, .. } = &mut self.prompt {
+                    } else {
                         // A key that edits the name belongs to the input. Move
                         // focus there so a later Space inserts a space instead
                         // of toggling a checkbox that still looked focused.
-                        *focus = NameNewAgentFocus::Input;
+                        self.focus_name_new_agent_input();
                     }
                     if let PromptState::NameNewAgent { input, .. } = &mut self.prompt {
                         input.handle_key(key);
@@ -6462,6 +6462,12 @@ impl App {
         }
     }
 
+    fn focus_name_new_agent_input(&mut self) {
+        if let PromptState::NameNewAgent { focus, .. } = &mut self.prompt {
+            *focus = NameNewAgentFocus::Input;
+        }
+    }
+
     fn focus_next_name_new_agent_control(&mut self, forward: bool) {
         if let PromptState::NameNewAgent { request, focus, .. } = &mut self.prompt {
             let show_orchestrator = !matches!(request, CreateAgentRequest::Starting { .. });
@@ -6508,15 +6514,11 @@ impl App {
                 }
                 // Toggling is a one-shot action. Return to the input so the
                 // next Space types a space instead of toggling again.
-                if let PromptState::NameNewAgent { focus, .. } = &mut self.prompt {
-                    *focus = NameNewAgentFocus::Input;
-                }
+                self.focus_name_new_agent_input();
             }
             NameNewAgentFocus::RandomizedNameCheckbox => {
                 self.toggle_name_new_agent_randomized_name();
-                if let PromptState::NameNewAgent { focus, .. } = &mut self.prompt {
-                    *focus = NameNewAgentFocus::Input;
-                }
+                self.focus_name_new_agent_input();
             }
             NameNewAgentFocus::Input => {}
         }
@@ -6567,28 +6569,20 @@ impl App {
                 }
             }
             OverlayCheckboxId::NameNewAgentOrchestrator => {
-                if let PromptState::NameNewAgent {
-                    request,
-                    role,
-                    focus,
-                    ..
-                } = &mut self.prompt
+                if let PromptState::NameNewAgent { request, role, .. } = &mut self.prompt
+                    && !matches!(request, CreateAgentRequest::Starting { .. })
                 {
-                    if !matches!(request, CreateAgentRequest::Starting { .. }) {
-                        *role = if role.is_orchestrator() {
-                            crate::model::AgentRole::Worker
-                        } else {
-                            crate::model::AgentRole::Orchestrator
-                        };
-                    }
-                    *focus = NameNewAgentFocus::Input;
+                    *role = if role.is_orchestrator() {
+                        crate::model::AgentRole::Worker
+                    } else {
+                        crate::model::AgentRole::Orchestrator
+                    };
                 }
+                self.focus_name_new_agent_input();
             }
             OverlayCheckboxId::NameNewAgentRandomizedPetName => {
                 self.toggle_name_new_agent_randomized_name();
-                if let PromptState::NameNewAgent { focus, .. } = &mut self.prompt {
-                    *focus = NameNewAgentFocus::Input;
-                }
+                self.focus_name_new_agent_input();
             }
             OverlayCheckboxId::ConfigReloadRecoverOldConfig => {
                 if let PromptState::ConfigReloadFailed {
