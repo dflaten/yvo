@@ -124,9 +124,10 @@ Relevant constraints in the current implementation:
 - `split_out_in_flight` and `create_agent_in_flight` are global booleans, so only
   one related worktree can be created at a time.
 - The handoff prompt is delivered through the provider's configured
-  `initial_prompt_args` when available (for example OpenCode `--prompt`, Codex's
-  positional prompt, or Copilot's `-i`). Providers without a matching flag fall
-  back to a flattened one-line prompt typed into the child PTY after first output
+  `initial_prompt_args` when available for fresh creates (for example OpenCode
+  `--prompt`, Codex's and Claude's positional prompt, or Copilot's `-i`).
+  Providers without a matching flag, plus resume and fork launches, fall back to
+  a flattened one-line prompt typed into the child PTY after first output
   (`write_bytes_after_first_output`).
 - `YVO_BIN`, `YVO_SESSION_ID`, `YVO_AGENT_ID`, `YVO_PROJECT_ID`,
   `YVO_WORKTREE_PATH`, `YVO_BRANCH`, `YVO_PROVIDER`, `YVO_AGENT_TITLE`,
@@ -168,7 +169,7 @@ child's diff. A delegation-aware diff base is required.
 - Prompt delivery is fragile when a provider has no initial-prompt flag: a
   first-run trust prompt can eat the typed text, and the prompt must fit the
   socket limit and survive newline flattening. Providers that declare
-  `initial_prompt_args` avoid the typed path entirely.
+  `initial_prompt_args` avoid the typed path for fresh launches.
 
 ---
 
@@ -744,8 +745,8 @@ explicit failure is preserved.
 
 ### 7.1 The completion contract
 
-Every generated brief ends with a mandatory completion section. The typed
-initial prompt is short and points at the brief:
+Every generated brief ends with a mandatory completion section. The initial
+prompt is short and points at the brief:
 
 ```text
 You are a delegated yvo agent. Read the task brief at
@@ -755,8 +756,8 @@ your summary on stdin. If you need a decision, use --status blocked.
 ```
 
 The generated brief contains the full instructions, including a here-doc example
-for the summary. This keeps the typed prompt one line and avoids newline
-flattening problems.
+for the summary. This keeps the prompt one line and avoids newline flattening
+problems.
 
 ### 7.2 `yvo agent finish`
 
@@ -1743,7 +1744,7 @@ If you need input, use `--status blocked` and put the question in the summary.
 If you failed, use `--status failed` and include the error and what you tried.
 ````
 
-The typed initial prompt points at this file and repeats the finish command in a
+The initial prompt points at this file and repeats the finish command in a
 single line:
 
 ```text

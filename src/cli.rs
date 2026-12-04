@@ -677,6 +677,9 @@ fn diff_providers(changes: &mut Vec<String>, defaults: &Config, current: &Config
                 if default_cfg.launch_modes != current_cfg.launch_modes {
                     changes.push(format!("providers.{name}.launch_modes: (changed)"));
                 }
+                if default_cfg.initial_prompt_args != current_cfg.initial_prompt_args {
+                    changes.push(format!("providers.{name}.initial_prompt_args: (changed)"));
+                }
             }
             None => {
                 changes.push(format!("providers.{name}: (removed)"));

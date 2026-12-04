@@ -248,8 +248,10 @@ pub struct ProviderCommandConfig {
     pub fork_args: Option<Vec<String>>,
     pub resume_wait_timeout_ms: Option<u64>,
     /// Optional args for starting a fresh interactive session with an initial
-    /// prompt. Use `{prompt}` for the prompt text. When unset, yvo types the
-    /// prompt into the PTY after the provider starts.
+    /// prompt. At least one arg must contain the `{prompt}` placeholder. Set
+    /// this to an empty list to disable initial-prompt delivery; when it is
+    /// absent, yvo fills in stock defaults for stock providers and falls back
+    /// to typing for everyone else.
     pub initial_prompt_args: Option<Vec<String>>,
     pub oneshot_args: Vec<String>,
     pub oneshot_output: OneshotOutput,
@@ -503,13 +505,17 @@ impl ProviderCommandConfig {
     }
 
     /// Expand the configured initial-prompt args for a fresh interactive
-    /// session. Returns `None` when the provider has not opted in or
-    /// [`initial_prompt_args`](Self::initial_prompt_args) is explicitly empty.
+    /// session. Returns `None` when the provider has not opted in, the list is
+    /// explicitly empty, or no argument contains the required `{prompt}`
+    /// placeholder (in that case the caller falls back to typing).
     pub fn initial_prompt_args_for(&self, prompt: &str) -> Option<Vec<String>> {
         let args = self
             .initial_prompt_args
             .as_ref()
             .filter(|args| !args.is_empty())?;
+        if !args.iter().any(|arg| arg.contains("{prompt}")) {
+            return None;
+        }
         Some(
             args.iter()
                 .map(|arg| arg.replace("{prompt}", prompt))
@@ -685,6 +691,10 @@ impl ProvidersConfig {
                     // Only backfill stock profiles into a block that still
                     // looks like the stock command. A customized provider keeps
                     // whatever mode profiles the user wrote.
+                    let stock_initial_prompt_block = entry.get().command == config.command
+                        && entry.get().args == config.args
+                        && (entry.get().launch_modes.is_empty()
+                            || entry.get().launch_modes == config.launch_modes);
                     if entry.get().launch_modes.is_empty()
                         && entry.get().command == config.command
                         && entry.get().args == config.args
@@ -700,10 +710,7 @@ impl ProvidersConfig {
                     if entry.get().resume_wait_timeout_ms.is_none() {
                         entry.get_mut().resume_wait_timeout_ms = config.resume_wait_timeout_ms;
                     }
-                    if entry.get().initial_prompt_args.is_none()
-                        && entry.get().command == config.command
-                        && entry.get().args == config.args
-                    {
+                    if entry.get().initial_prompt_args.is_none() && stock_initial_prompt_block {
                         entry.get_mut().initial_prompt_args = config.initial_prompt_args.clone();
                     }
                     if entry.get().session_discovery.is_none() {
@@ -798,8 +805,26 @@ pub fn ensure_config(paths: &YvoPaths) -> Result<Config> {
     let mut config: Config = toml::from_str(&doc.to_string())
         .with_context(|| format!("failed to parse {}", paths.config_path.display()))?;
     config.providers.ensure_defaults();
+    warn_about_initial_prompt_args(&config);
     validate_project_envs(&config)?;
     Ok(config)
+}
+
+/// Warn when a provider opted into initial-prompt delivery without a
+/// placeholder. The launch path falls back to typing, which is safe but slower
+/// and timing-sensitive, so make the misconfiguration visible in the log.
+fn warn_about_initial_prompt_args(config: &Config) {
+    for (name, provider) in &config.providers.commands {
+        if let Some(args) = &provider.initial_prompt_args
+            && !args.is_empty()
+            && !args.iter().any(|arg| arg.contains("{prompt}"))
+        {
+            crate::logger::warn(&format!(
+                "provider \"{name}\" has initial_prompt_args without a {{prompt}} placeholder; \
+                 yvo will type initial prompts into the PTY instead"
+            ));
+        }
+    }
 }
 
 fn validate_project_envs(config: &Config) -> Result<()> {
@@ -1104,9 +1129,10 @@ fn ensure_stock_launch_modes(doc: &mut DocumentMut) -> bool {
 }
 
 /// Add stock `initial_prompt_args` to existing provider blocks that still use
-/// the stock command and args. A customized provider is left untouched so yvo
-/// never starts sending a prompt through flags the CLI may not support. Returns
-/// whether the document changed.
+/// the stock command, args, and launch modes. A customized provider is left
+/// untouched so yvo never starts sending a prompt through flags the CLI may not
+/// support or duplicates a prompt flag already present in a custom launch mode.
+/// Returns whether the document changed.
 fn ensure_stock_initial_prompt_args(doc: &mut DocumentMut) -> bool {
     let Some(providers) = doc.get_mut("providers").and_then(Item::as_table_mut) else {
         return false;
@@ -1132,6 +1158,9 @@ fn ensure_stock_initial_prompt_args(doc: &mut DocumentMut) -> bool {
         if parsed.command != stock.command || parsed.args != stock.args {
             continue;
         }
+        if !parsed.launch_modes.is_empty() && parsed.launch_modes != stock.launch_modes {
+            continue;
+        }
         let mut args = Array::new();
         for arg in stock_args {
             args.push(arg.as_str());
@@ -1140,7 +1169,7 @@ fn ensure_stock_initial_prompt_args(doc: &mut DocumentMut) -> bool {
         if let Some(mut key) = table.key_mut("initial_prompt_args") {
             key.leaf_decor_mut().set_prefix(
                 "# Optional args for launching a fresh interactive session with an initial prompt.\n\
-                 # Use {prompt} for the prompt text. Leave empty to type the prompt after startup.\n",
+                 # At least one arg must contain {prompt}. Set this to [] to type the prompt after startup.\n",
             );
         }
         changed = true;
@@ -2205,6 +2234,16 @@ fn patch_providers(doc: &mut DocumentMut, providers: &ProvidersConfig) {
             tbl["resume_wait_timeout_ms"] = toml_edit::value(timeout_ms as i64);
         }
 
+        if let Some(initial_prompt_args) = &config.initial_prompt_args {
+            let mut initial = Array::new();
+            for a in initial_prompt_args {
+                initial.push(a.as_str());
+            }
+            tbl["initial_prompt_args"] = toml_edit::value(initial);
+        } else {
+            tbl.remove("initial_prompt_args");
+        }
+
         let mut oneshot = Array::new();
         for a in &config.oneshot_args {
             oneshot.push(a.as_str());
@@ -2939,7 +2978,7 @@ fn render_provider_config(out: &mut String, name: &str, config: &ProviderCommand
     if let Some(initial_prompt_args) = &config.initial_prompt_args {
         out.push_str(
             "# Optional args for launching a fresh interactive session with an initial prompt.\n\
-             # Use {prompt} for the prompt text. Leave empty to type the prompt after startup.\n",
+             # At least one arg must contain {prompt}. Set this to [] to type the prompt after startup.\n",
         );
         out.push_str(&format!(
             "initial_prompt_args = {}\n",
@@ -4196,9 +4235,20 @@ dangerous = true
             cfg.initial_prompt_args_for("do the work"),
             Some(vec!["--prompt".to_string(), "do the work".to_string()])
         );
+    }
+
+    #[test]
+    fn initial_prompt_args_require_the_prompt_placeholder() {
+        let cfg = ProviderCommandConfig {
+            command: "example".to_string(),
+            initial_prompt_args: Some(vec!["--initial-prompt".to_string()]),
+            ..Default::default()
+        };
+
         assert_eq!(
-            cfg.initial_prompt_args_for(""),
-            Some(vec!["--prompt".to_string(), String::new()])
+            cfg.initial_prompt_args_for("do the work"),
+            None,
+            "without {{prompt}} the caller must fall back to typing the prompt"
         );
     }
 
@@ -4314,6 +4364,52 @@ forward_scroll = true
                 .as_table()
                 .expect("opencode table")
                 .contains_key("initial_prompt_args")
+        );
+    }
+
+    #[test]
+    fn ensure_stock_initial_prompt_args_leaves_customized_args_alone() {
+        let mut doc: DocumentMut = render_default_config().parse().expect("render parses");
+        doc["providers"]["opencode"]
+            .as_table_mut()
+            .expect("opencode table")
+            .remove("initial_prompt_args");
+        doc["providers"]["opencode"]["args"] = toml_edit::value({
+            let mut args = Array::new();
+            args.push("--custom");
+            args
+        });
+
+        assert!(!ensure_stock_initial_prompt_args(&mut doc));
+        assert!(
+            !doc["providers"]["opencode"]
+                .as_table()
+                .expect("opencode table")
+                .contains_key("initial_prompt_args")
+        );
+    }
+
+    #[test]
+    fn ensure_stock_initial_prompt_args_leaves_custom_launch_modes_alone() {
+        let mut doc: DocumentMut = render_default_config().parse().expect("render parses");
+        doc["providers"]["opencode"]
+            .as_table_mut()
+            .expect("opencode table")
+            .remove("initial_prompt_args");
+        doc["providers"]["opencode"]["launch_modes"]["build"] = toml_edit::value({
+            let mut args = Array::new();
+            args.push("--prompt");
+            args.push("static");
+            args
+        });
+
+        assert!(!ensure_stock_initial_prompt_args(&mut doc));
+        assert!(
+            !doc["providers"]["opencode"]
+                .as_table()
+                .expect("opencode table")
+                .contains_key("initial_prompt_args"),
+            "a custom launch mode may already pass a prompt flag"
         );
     }
 
@@ -4532,6 +4628,34 @@ forward_scroll = true
             .expect("claude provider should still exist");
         assert_eq!(claude.resume_args, Some(Vec::new()));
         assert!(!claude.supports_session_resume());
+    }
+
+    #[test]
+    fn ensure_defaults_skips_initial_prompt_args_for_custom_launch_modes() {
+        let mut providers = ProvidersConfig {
+            commands: IndexMap::from([(
+                "opencode".to_string(),
+                ProviderCommandConfig {
+                    command: "opencode".to_string(),
+                    launch_modes: BTreeMap::from([(
+                        "build".to_string(),
+                        vec!["--prompt".to_string(), "static".to_string()],
+                    )]),
+                    ..Default::default()
+                },
+            )]),
+        };
+
+        providers.ensure_defaults();
+
+        assert_eq!(
+            providers
+                .get("opencode")
+                .expect("opencode")
+                .initial_prompt_args,
+            None,
+            "a custom launch mode may already pass a prompt flag"
+        );
     }
 
     #[test]
@@ -5423,6 +5547,48 @@ args = [\"-l\"]
     }
 
     #[test]
+    fn save_config_round_trips_initial_prompt_args() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let config_path = dir.path().join("config.toml");
+        fs::write(&config_path, render_default_config()).expect("write");
+
+        let mut config: Config = toml::from_str(&render_default_config()).expect("parse");
+        config
+            .providers
+            .commands
+            .get_mut("claude")
+            .expect("claude")
+            .initial_prompt_args = Some(vec!["--initial".to_string(), "{prompt}".to_string()]);
+        let bindings = crate::keybindings::RuntimeBindings::from_keys_config(&config.keys);
+        save_config(&config_path, &config, &bindings).expect("save");
+
+        let reloaded: Config =
+            toml::from_str(&fs::read_to_string(&config_path).expect("read")).expect("parse saved");
+        assert_eq!(
+            reloaded
+                .providers
+                .get("claude")
+                .expect("claude")
+                .initial_prompt_args,
+            Some(vec!["--initial".to_string(), "{prompt}".to_string()])
+        );
+
+        config
+            .providers
+            .commands
+            .get_mut("claude")
+            .expect("claude")
+            .initial_prompt_args = None;
+        save_config(&config_path, &config, &bindings).expect("save again");
+
+        let saved = fs::read_to_string(&config_path).expect("read");
+        assert!(
+            !saved.contains("initial_prompt_args = [\"--initial\""),
+            "setting None must remove the stale key: {saved}"
+        );
+    }
+
+    #[test]
     fn save_config_writes_session_discovery_table() {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let config_path = dir.path().join("config.toml");
@@ -5764,6 +5930,39 @@ session_discovery = { strategy = "json", roots = ["/tmp/sessions"] }
         assert!(saved.contains("[providers.opencode.launch_modes]"));
         assert!(saved.contains("build = []"));
         assert!(!saved.contains("--agent"));
+    }
+
+    #[test]
+    fn ensure_config_writes_initial_prompt_args_and_launch_modes_together() {
+        use tempfile::tempdir;
+        let tmp = tempdir().expect("tempdir");
+        let paths = YvoPaths {
+            config_path: tmp.path().join("config.toml"),
+            sessions_db_path: tmp.path().join("sessions.sqlite3"),
+            worktrees_root: tmp.path().join("worktrees"),
+            control_socket_path: tmp.path().to_path_buf().join("yvo.sock"),
+            lock_path: tmp.path().join("yvo.lock"),
+            root: tmp.path().to_path_buf(),
+        };
+        let mut stock = stock_opencode();
+        stock.launch_modes.clear();
+        stock.initial_prompt_args = None;
+        let mut rendered = String::new();
+        render_provider_config(&mut rendered, "opencode", &stock);
+        std::fs::write(&paths.config_path, rendered).expect("seed legacy provider");
+
+        ensure_config(&paths).expect("load config");
+
+        let saved = std::fs::read_to_string(&paths.config_path).expect("read config");
+        assert!(saved.contains("[providers.opencode.launch_modes]"));
+        assert!(saved.contains("initial_prompt_args = [\"--prompt\", \"{prompt}\"]"));
+        let loaded: Config = toml::from_str(&saved).expect("parse saved config");
+        let opencode = loaded.providers.get("opencode").expect("opencode");
+        assert_eq!(
+            opencode.initial_prompt_args,
+            Some(vec!["--prompt".to_string(), "{prompt}".to_string()])
+        );
+        assert_eq!(opencode.launch_modes, stock_opencode().launch_modes);
     }
 
     #[test]

@@ -4583,9 +4583,9 @@ fn one_line_prompt(prompt: &str) -> String {
     prompt.replace(['\r', '\n'], " ").replace('\0', "")
 }
 
-/// Initial-prompt flags for a fresh create. Resuming or forking keeps the
-/// existing conversation, so the contract is delivered by typing instead (or not
-/// at all for forks); that keeps provider resume subcommands intact.
+/// Initial-prompt flags for a fresh create. Resume and fork launches keep the
+/// existing conversation and use the typed-delivery path instead, so provider
+/// resume/fork subcommands stay intact.
 fn initial_prompt_args_for_request(request: &AgentLaunchRequest) -> Option<Vec<String>> {
     if request.resume || request.fork_provider_session {
         return None;
@@ -6800,10 +6800,9 @@ mod tests {
                                 )
                             );
                             assert!(prompt.contains("You may write mission notes"));
-                            assert!(
-                                initial_prompt_args_for_request(&data.request).is_some(),
-                                "stock opencode should deliver the contract through launch args"
-                            );
+                            let args = launch_args_for_request(&data.request);
+                            assert_eq!(args[args.len() - 2], "--prompt");
+                            assert_eq!(args[args.len() - 1], one_line_prompt(prompt));
                         }
                         _ => panic!("expected create launch"),
                     }
@@ -7681,12 +7680,19 @@ JSON"#,
     }
 
     #[test]
-    fn launch_args_deliver_the_initial_prompt_for_a_fresh_create() {
+    fn launch_args_deliver_the_initial_prompt_after_base_and_mode_args() {
         let tmp = tempdir().expect("tempdir");
+        let mut session = test_session(tmp.path());
+        session.launch_mode = Some("build".to_string());
         let request = AgentLaunchRequest {
-            session: test_session(tmp.path()),
+            session,
             provider_config: ProviderCommandConfig {
                 command: "opencode".to_string(),
+                args: vec!["--model".to_string(), "m".to_string()],
+                launch_modes: std::collections::BTreeMap::from([(
+                    "build".to_string(),
+                    vec!["--agent".to_string(), "build".to_string()],
+                )]),
                 initial_prompt_args: Some(vec!["--prompt".to_string(), "{prompt}".to_string()]),
                 ..Default::default()
             },
@@ -7712,7 +7718,14 @@ JSON"#,
 
         assert_eq!(
             launch_args_for_request(&request),
-            ["--prompt", "You are the orchestrator. Do not edit.",]
+            [
+                "--model",
+                "m",
+                "--agent",
+                "build",
+                "--prompt",
+                "You are the orchestrator. Do not edit.",
+            ]
         );
     }
 
@@ -7749,6 +7762,48 @@ JSON"#,
         assert!(
             launch_args_for_request(&request).is_empty(),
             "resuming must not replace the provider's resume args with a fresh prompt"
+        );
+    }
+
+    #[test]
+    fn launch_args_skip_the_initial_prompt_when_forking() {
+        let tmp = tempdir().expect("tempdir");
+        let request = AgentLaunchRequest {
+            session: test_session(tmp.path()),
+            provider_config: ProviderCommandConfig {
+                command: "opencode".to_string(),
+                fork_args: Some(vec![
+                    "--session".to_string(),
+                    "{provider_session_id}".to_string(),
+                    "--fork".to_string(),
+                ]),
+                initial_prompt_args: Some(vec!["--prompt".to_string(), "{prompt}".to_string()]),
+                ..Default::default()
+            },
+            provider_session_id: Some("ses_source".to_string()),
+            resume: false,
+            fork_provider_session: true,
+            pty_size: (24, 80),
+            scrollback_lines: 1_000,
+            env: Vec::new(),
+            source_pr: None,
+            kind: AgentLaunchKind::Create {
+                status_message: "forked".to_string(),
+                repo_path: tmp.path().to_string_lossy().to_string(),
+                owns_worktree: false,
+                startup_result: None,
+                request_id: None,
+                focus_on_ready: true,
+                handoff_prompt: Some("contract".to_string()),
+                project_added: false,
+                delegation_id: None,
+            },
+        };
+
+        assert_eq!(
+            launch_args_for_request(&request),
+            ["--session", "ses_source", "--fork"],
+            "fork launches keep the provider fork args and skip the fresh prompt"
         );
     }
 
