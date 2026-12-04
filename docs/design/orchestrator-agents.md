@@ -714,7 +714,7 @@ create_agent_in_flight: bool
 Before queueing:
 
 - source session exists (or a user invocation supplies `--source`);
-- source and target are not Starting Point as a target;
+- source and target are not Starting Point; it has no git worktree to target;
 - same-repo and cross-repo delegation are allowed by config;
 - `depth = source_delegation.depth + 1` (or 1 for a non-delegated source) is
   within `max_depth`; a missing or cyclic parent chain is treated as depth 0

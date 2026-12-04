@@ -252,7 +252,13 @@ pub(crate) fn build_filtered_left_items_with_delegations(
         );
         if project_hit || !matched.is_empty() {
             items.push(LeftItem::StartingHeader);
-            items.extend(matched.into_iter().map(LeftItem::Session));
+            if matched.is_empty() {
+                // The project matched the query but has no agents. Keep the
+                // create affordance visible instead of showing a bare header.
+                items.push(LeftItem::StartingEmpty);
+            } else {
+                items.extend(matched.into_iter().map(LeftItem::Session));
+            }
             items.push(LeftItem::StartingSeparator);
         }
     }
@@ -1130,6 +1136,19 @@ mod tests {
             "multi-repo",
         );
         assert_eq!(items, vec![LeftItem::Session(0), LeftItem::Session(2)]);
+    }
+
+    #[test]
+    fn empty_starting_section_keeps_its_create_row_while_filtering() {
+        let mut projects = projects();
+        projects.push(project(STARTING_PROJECT_ID, "Starting Point"));
+
+        let items = filtered(&projects, &sessions(), "starting");
+
+        assert_eq!(
+            items,
+            vec![LeftItem::StartingHeader, LeftItem::StartingEmpty]
+        );
     }
 
     #[test]

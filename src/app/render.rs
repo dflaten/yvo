@@ -6974,7 +6974,7 @@ impl App {
                 )))
                 .render(filter_area, frame.buffer_mut());
 
-                let matching = filtered_starting_project_indices(projects, &filter.text);
+                let matching = filtered_project_indices(projects, &filter.text);
                 let rows = usize::from(list_area.height).max(1);
                 let offset = selected.saturating_sub(rows.saturating_sub(1));
                 let items = matching

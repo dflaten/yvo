@@ -45,8 +45,8 @@ use crate::lockfile::SingleInstanceLock;
 use crate::logger;
 use crate::model::{
     AgentGroup, AgentSession, BaseMode, ChangedFile, CompanionTerminalStatus, Delegation,
-    DelegationResult, DelegationState, Project, ProjectBranchStatus, ProviderKind,
-    STARTING_PROJECT_ID, STARTING_PROJECT_NAME, SessionStatus, SessionSurface,
+    DelegationResult, DelegationState, LEGACY_STARTING_PROJECT_ID, Project, ProjectBranchStatus,
+    ProviderKind, STARTING_PROJECT_ID, STARTING_PROJECT_NAME, SessionStatus, SessionSurface,
 };
 use crate::provider;
 use crate::pty::PtyClient;
@@ -2296,7 +2296,7 @@ pub(crate) struct StartingConversionOutcome {
     pub(crate) status_message: String,
 }
 
-pub(crate) fn filtered_starting_project_indices(projects: &[Project], filter: &str) -> Vec<usize> {
+pub(crate) fn filtered_project_indices(projects: &[Project], filter: &str) -> Vec<usize> {
     let needle = filter.trim().to_lowercase();
     projects
         .iter()
@@ -2583,15 +2583,34 @@ impl App {
             &session_store,
         )?;
         projects.push(starting_project(&paths, &config)?);
-        let sessions = session_store.load_sessions()?;
-        let archived_sessions = session_store
-            .load_deleted_sessions()?
-            .into_iter()
-            .map(|entry| entry.session)
-            .collect::<Vec<_>>();
+        let loaded_sessions = session_store.load_sessions()?;
+        let loaded_archived = session_store.load_deleted_sessions()?;
+        let legacy_session_ids: HashSet<String> = loaded_sessions
+            .iter()
+            .chain(loaded_archived.iter().map(|entry| &entry.session))
+            .filter(|session| session.project_id == LEGACY_STARTING_PROJECT_ID)
+            .map(|session| session.id.clone())
+            .collect();
+        if !legacy_session_ids.is_empty() {
+            logger::warn(&format!(
+                "ignoring {} legacy scratch session(s); the old data is under {} and can be deleted",
+                legacy_session_ids.len(),
+                paths.root.join("scratch").display()
+            ));
+        }
+        let sessions = drop_legacy_starting_sessions(loaded_sessions);
+        let archived_sessions = drop_legacy_starting_sessions(
+            loaded_archived
+                .into_iter()
+                .map(|entry| entry.session)
+                .collect::<Vec<_>>(),
+        );
         session_store.purge_empty_groups()?;
         let groups = session_store.load_groups()?;
-        let delegations = session_store.load_delegations()?;
+        let delegations = drop_legacy_starting_delegations(
+            session_store.load_delegations()?,
+            &legacy_session_ids,
+        );
         let (worker_tx, worker_rx) = mpsc::channel();
         let watched_worktree: Arc<Mutex<Option<WatchedWorktree>>> = Arc::new(Mutex::new(None));
         let initial_status = format!(
@@ -4537,6 +4556,34 @@ pub(crate) fn default_starting_project_destination(
     home.join(base)
 }
 
+/// Drop sessions from the old scratch workspace. Those rows are legacy now;
+/// keeping them would let auto-reopen launch an invisible provider process
+/// because their project id no longer resolves.
+pub(crate) fn drop_legacy_starting_sessions(sessions: Vec<AgentSession>) -> Vec<AgentSession> {
+    sessions
+        .into_iter()
+        .filter(|session| session.project_id != LEGACY_STARTING_PROJECT_ID)
+        .collect()
+}
+
+/// Drop delegations that referenced a legacy scratch session. Keeping them
+/// could surface stale pending work under Orchestrated work with no parent.
+pub(crate) fn drop_legacy_starting_delegations(
+    delegations: Vec<Delegation>,
+    legacy_session_ids: &HashSet<String>,
+) -> Vec<Delegation> {
+    delegations
+        .into_iter()
+        .filter(|delegation| {
+            !legacy_session_ids.contains(&delegation.parent_session_id)
+                && delegation
+                    .child_session_id
+                    .as_deref()
+                    .is_none_or(|id| !legacy_session_ids.contains(id))
+        })
+        .collect()
+}
+
 /// Build the built-in starting folder. It is added to the runtime project
 /// list on boot and config reload, but intentionally omitted from every
 /// config/SQLite project write.
@@ -4671,9 +4718,10 @@ pub(crate) fn sync_config_projects_with_store(
 
 fn validate_project_records(source: &str, projects: &[crate::config::ProjectConfig]) -> Result<()> {
     for (index, project) in projects.iter().enumerate() {
-        if project.id == STARTING_PROJECT_ID {
+        if project.id == STARTING_PROJECT_ID || project.id == LEGACY_STARTING_PROJECT_ID {
             anyhow::bail!(
-                "Project sync conflict in {source}: project id \"{STARTING_PROJECT_ID}\" is reserved for the built-in starting folder. Choose a different id in config.toml."
+                "Project sync conflict in {source}: project id \"{}\" is reserved. Choose a different id in config.toml.",
+                project.id
             );
         }
         for other in projects.iter().skip(index + 1) {
@@ -5110,6 +5158,56 @@ mod tests {
             default_starting_project_destination(home, "!!!", &projects),
             home.join("starting")
         );
+    }
+
+    #[test]
+    fn starting_project_ids_are_reserved_in_config() {
+        let project = |id: &str| crate::config::ProjectConfig {
+            id: id.to_string(),
+            path: "/tmp/example".to_string(),
+            name: Some("example".to_string()),
+            default_provider: None,
+            leading_branch: None,
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: Default::default(),
+        };
+
+        assert!(validate_project_records("config.toml", &[project(STARTING_PROJECT_ID)]).is_err());
+        assert!(
+            validate_project_records("config.toml", &[project(LEGACY_STARTING_PROJECT_ID)])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn legacy_scratch_sessions_are_dropped_at_load() {
+        let sessions = vec![
+            test_session("legacy", LEGACY_STARTING_PROJECT_ID, 0),
+            test_session("current", STARTING_PROJECT_ID, 1),
+        ];
+
+        let kept = drop_legacy_starting_sessions(sessions);
+
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, "current");
+        assert_eq!(kept[0].project_id, STARTING_PROJECT_ID);
+    }
+
+    #[test]
+    fn legacy_scratch_delegations_are_dropped_at_load() {
+        let legacy_ids = HashSet::from(["legacy".to_string()]);
+        let pending = test_pending_delegation(
+            "pending-1",
+            "group-1",
+            "legacy",
+            "project-1",
+            "Stale scratch work",
+        );
+
+        let kept = drop_legacy_starting_delegations(vec![pending], &legacy_ids);
+
+        assert!(kept.is_empty());
     }
 
     #[test]

@@ -327,7 +327,7 @@ impl App {
             return Ok(());
         };
         if !session.is_starting() {
-            self.set_error("Only starting agents can be moved into a project.");
+            self.set_error("Only starting agents can be attached to a project.");
             return Ok(());
         }
         let projects = self
@@ -450,7 +450,7 @@ impl App {
             return Ok(());
         };
         let session_id = session_id.clone();
-        let matches = filtered_starting_project_indices(projects, &filter.text);
+        let matches = filtered_project_indices(projects, &filter.text);
         let Some(project) = matches
             .get(*selected)
             .and_then(|index| projects.get(*index))
@@ -524,7 +524,7 @@ impl App {
                 destination.display()
             ),
             StartingConversionTarget::ExistingProject { project } => format!(
-                "Copying starting agent \"{}\" into project \"{}\"...",
+                "Attaching starting agent \"{}\" to project \"{}\"...",
                 session.branch_name, project.name
             ),
         };
@@ -4733,13 +4733,28 @@ mod tests {
         // the hidden checkbox and Space cannot flip the role.
         app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
             .expect("tab focuses the randomized-name checkbox");
+        match &app.prompt {
+            PromptState::NameNewAgent { focus, .. } => assert_eq!(
+                *focus,
+                NameNewAgentFocus::RandomizedNameCheckbox,
+                "the hidden orchestrator checkbox must not receive focus"
+            ),
+            other => panic!("expected starting name prompt, got {other:?}"),
+        }
         app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))
             .expect("space toggles the focused checkbox");
         match &app.prompt {
-            PromptState::NameNewAgent { role, .. } => assert!(
-                role.is_orchestrator(),
-                "a starting agent must stay an orchestrator"
-            ),
+            PromptState::NameNewAgent { role, focus, .. } => {
+                assert!(
+                    role.is_orchestrator(),
+                    "a starting agent must stay an orchestrator"
+                );
+                assert_eq!(
+                    *focus,
+                    NameNewAgentFocus::Input,
+                    "toggling should return focus to the name input"
+                );
+            }
             other => panic!("expected starting name prompt, got {other:?}"),
         }
     }

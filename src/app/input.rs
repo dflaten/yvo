@@ -4699,10 +4699,15 @@ impl App {
                         );
                         if checkbox_focused {
                             self.toggle_focused_name_new_agent_checkbox();
-                        } else if let PromptState::NameNewAgent { input, .. } = &mut self.prompt {
-                            input.handle_key(key);
+                            return Ok(false);
                         }
-                    } else if let PromptState::NameNewAgent { input, .. } = &mut self.prompt {
+                    } else if let PromptState::NameNewAgent { focus, .. } = &mut self.prompt {
+                        // A key that edits the name belongs to the input. Move
+                        // focus there so a later Space inserts a space instead
+                        // of toggling a checkbox that still looked focused.
+                        *focus = NameNewAgentFocus::Input;
+                    }
+                    if let PromptState::NameNewAgent { input, .. } = &mut self.prompt {
                         input.handle_key(key);
                     }
                 }
@@ -4750,7 +4755,7 @@ impl App {
                         ..
                     } = &mut self.prompt
                     {
-                        let count = filtered_starting_project_indices(projects, &filter.text).len();
+                        let count = filtered_project_indices(projects, &filter.text).len();
                         if *selected + 1 < count {
                             *selected += 1;
                         }
@@ -6501,9 +6506,17 @@ impl App {
                         crate::model::AgentRole::Orchestrator
                     };
                 }
+                // Toggling is a one-shot action. Return to the input so the
+                // next Space types a space instead of toggling again.
+                if let PromptState::NameNewAgent { focus, .. } = &mut self.prompt {
+                    *focus = NameNewAgentFocus::Input;
+                }
             }
             NameNewAgentFocus::RandomizedNameCheckbox => {
-                self.toggle_name_new_agent_randomized_name()
+                self.toggle_name_new_agent_randomized_name();
+                if let PromptState::NameNewAgent { focus, .. } = &mut self.prompt {
+                    *focus = NameNewAgentFocus::Input;
+                }
             }
             NameNewAgentFocus::Input => {}
         }
@@ -6514,11 +6527,9 @@ impl App {
             input,
             randomize_name,
             randomized_name,
-            focus,
             ..
         } = &mut self.prompt
         {
-            *focus = NameNewAgentFocus::RandomizedNameCheckbox;
             *randomize_name = !*randomize_name;
             if *randomize_name {
                 let name = crate::git::docker_style_name();
@@ -6562,18 +6573,22 @@ impl App {
                     focus,
                     ..
                 } = &mut self.prompt
-                    && !matches!(request, CreateAgentRequest::Starting { .. })
                 {
-                    *role = if role.is_orchestrator() {
-                        crate::model::AgentRole::Worker
-                    } else {
-                        crate::model::AgentRole::Orchestrator
-                    };
-                    *focus = NameNewAgentFocus::OrchestratorCheckbox;
+                    if !matches!(request, CreateAgentRequest::Starting { .. }) {
+                        *role = if role.is_orchestrator() {
+                            crate::model::AgentRole::Worker
+                        } else {
+                            crate::model::AgentRole::Orchestrator
+                        };
+                    }
+                    *focus = NameNewAgentFocus::Input;
                 }
             }
             OverlayCheckboxId::NameNewAgentRandomizedPetName => {
                 self.toggle_name_new_agent_randomized_name();
+                if let PromptState::NameNewAgent { focus, .. } = &mut self.prompt {
+                    *focus = NameNewAgentFocus::Input;
+                }
             }
             OverlayCheckboxId::ConfigReloadRecoverOldConfig => {
                 if let PromptState::ConfigReloadFailed {
@@ -10668,6 +10683,76 @@ not_a_real_action = ["x"]
     }
 
     #[test]
+    fn typing_after_toggling_orchestrator_still_inserts_spaces() {
+        let mut app = test_app(default_bindings());
+        app.create_agent_for_selected_project().unwrap();
+        complete_create_agent_branch_inspection(&mut app, "main", "main");
+
+        // Tab to the orchestrator checkbox and toggle it with Space.
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))
+            .unwrap();
+
+        // Toggling returns focus to the input, so a following space must be
+        // inserted as a dash instead of toggling the checkbox again.
+        type_text(&mut app, "my agent");
+
+        match &app.prompt {
+            PromptState::NameNewAgent {
+                input, role, focus, ..
+            } => {
+                assert!(role.is_orchestrator());
+                assert_eq!(*focus, NameNewAgentFocus::Input);
+                assert_eq!(input.text, "my-agent");
+            }
+            other => panic!("expected name-new-agent prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn typing_after_clicking_orchestrator_toggle_still_inserts_spaces() {
+        let mut app = test_app(default_bindings());
+        app.create_agent_for_selected_project().unwrap();
+        complete_create_agent_branch_inspection(&mut app, "main", "main");
+
+        // A mouse click toggles the checkbox and returns focus to the input, so
+        // spaces keep working immediately afterwards.
+        app.toggle_overlay_checkbox(OverlayCheckboxId::NameNewAgentOrchestrator);
+        type_text(&mut app, "my agent");
+
+        match &app.prompt {
+            PromptState::NameNewAgent {
+                input, role, focus, ..
+            } => {
+                assert!(role.is_orchestrator());
+                assert_eq!(*focus, NameNewAgentFocus::Input);
+                assert_eq!(input.text, "my-agent");
+            }
+            other => panic!("expected name-new-agent prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn space_inserts_after_clicking_orchestrator_with_existing_text() {
+        let mut app = test_app(default_bindings());
+        app.create_agent_for_selected_project().unwrap();
+        complete_create_agent_branch_inspection(&mut app, "main", "main");
+
+        type_text(&mut app, "my");
+        app.toggle_overlay_checkbox(OverlayCheckboxId::NameNewAgentOrchestrator);
+        type_text(&mut app, " agent");
+
+        match &app.prompt {
+            PromptState::NameNewAgent { input, role, .. } => {
+                assert!(role.is_orchestrator());
+                assert_eq!(input.text, "my-agent");
+            }
+            other => panic!("expected name-new-agent prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn name_prompt_toggle_randomized_name_fills_and_clears_input() {
         let mut app = test_app(default_bindings());
         app.create_agent_for_selected_project().unwrap();
@@ -10689,7 +10774,7 @@ not_a_real_action = ["x"]
                 ..
             } => {
                 assert!(*randomize_name);
-                assert_eq!(*focus, NameNewAgentFocus::RandomizedNameCheckbox);
+                assert_eq!(*focus, NameNewAgentFocus::Input);
                 assert!(!input.text.is_empty());
                 assert_eq!(randomized_name.as_deref(), Some(input.text.as_str()));
                 input.text.clone()
@@ -10697,6 +10782,12 @@ not_a_real_action = ["x"]
             other => panic!("expected name-new-agent prompt, got {other:?}"),
         };
 
+        // Toggling returns focus to the input, so walk back to the checkbox
+        // before pressing Space again.
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .unwrap();
         app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))
             .unwrap();
 
@@ -14639,7 +14730,7 @@ cyan = "#00ffff"
                 ..
             } => {
                 assert!(*randomize_name);
-                assert_eq!(*focus, NameNewAgentFocus::RandomizedNameCheckbox);
+                assert_eq!(*focus, NameNewAgentFocus::Input);
                 assert!(!input.text.is_empty());
                 assert_eq!(randomized_name.as_deref(), Some(input.text.as_str()));
             }
@@ -14659,7 +14750,7 @@ cyan = "#00ffff"
         match &app.prompt {
             PromptState::NameNewAgent { role, focus, .. } => {
                 assert!(role.is_orchestrator());
-                assert_eq!(*focus, NameNewAgentFocus::OrchestratorCheckbox);
+                assert_eq!(*focus, NameNewAgentFocus::Input);
             }
             other => panic!("expected name-new-agent prompt, got {other:?}"),
         }
@@ -14679,7 +14770,7 @@ cyan = "#00ffff"
         match &app.prompt {
             PromptState::NameNewAgent { role, focus, .. } => {
                 assert!(role.is_orchestrator());
-                assert_eq!(*focus, NameNewAgentFocus::OrchestratorCheckbox);
+                assert_eq!(*focus, NameNewAgentFocus::Input);
             }
             other => panic!("expected name-new-agent prompt, got {other:?}"),
         }
@@ -19928,6 +20019,31 @@ cyan = "#00ffff"
 
         assert!(!app.files_search_active);
         assert_eq!(app.focus, FocusPane::Left);
+    }
+
+    #[test]
+    fn starting_name_prompt_hides_the_role_checkbox() {
+        let mut app = test_app(default_bindings());
+        let mut starting = app.projects[0].clone();
+        starting.id = STARTING_PROJECT_ID.to_string();
+        starting.name = crate::model::STARTING_PROJECT_NAME.to_string();
+        starting.path = app.paths.starting_root().to_string_lossy().to_string();
+        starting.leading_branch = None;
+        starting.current_branch = String::new();
+        app.projects.push(starting);
+
+        app.create_starting_agent().expect("starting prompt opens");
+        let rendered = render_to_string(&mut app, 120, 30);
+
+        assert!(rendered.contains("Start a Mission"), "got: {rendered}");
+        assert!(
+            rendered.contains("Name this starting point"),
+            "got: {rendered}"
+        );
+        assert!(
+            !rendered.contains("Orchestrator (coordinate only)"),
+            "the role checkbox must not render for a starting agent, got: {rendered}"
+        );
     }
 
     #[test]

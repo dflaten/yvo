@@ -6766,7 +6766,12 @@ mod tests {
                             assert!(prompt.contains("You are the orchestrator"));
                             assert!(prompt.contains("no git repository"));
                             assert!(prompt.contains("--repo"));
-                            assert!(prompt.contains("do not edit"));
+                            assert!(
+                                prompt.contains(
+                                    "do not treat this starting folder as a code worktree"
+                                )
+                            );
+                            assert!(prompt.contains("You may write mission notes"));
                         }
                         _ => panic!("expected create launch"),
                     }

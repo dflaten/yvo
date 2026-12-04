@@ -620,7 +620,7 @@ name = "local"
     }
 
     #[test]
-    fn rewrites_database_paths_and_scratch_id() {
+    fn rewrites_database_paths_and_starting_id() {
         let root = temp_root("db");
         let db_path = root.join("sessions.sqlite3");
         let old_root = Path::new("/home/me/.config/dux");
@@ -681,14 +681,14 @@ name = "local"
             )
             .expect("worktree");
         assert_eq!(worktree, "/home/me/.config/yvo/worktrees/p/a");
-        let scratch: String = conn
+        let starting: String = conn
             .query_row(
                 "select project_id from agent_sessions where id = 's1'",
                 [],
                 |row| row.get(0),
             )
-            .expect("scratch id");
-        assert_eq!(scratch, STARTING_PROJECT_ID);
+            .expect("starting id");
+        assert_eq!(starting, STARTING_PROJECT_ID);
         let sibling: String = conn
             .query_row(
                 "select worktree_path from agent_sessions where id = 's2'",

@@ -166,6 +166,10 @@ pub struct PrStackEdge {
 /// `config.toml`, so the workspace stays runtime-only state.
 pub const STARTING_PROJECT_ID: &str = "__yvo_starting__";
 
+/// The old scratch workspace id. Sessions under this id are ignored at load
+/// time now that Starting Point uses its own id.
+pub const LEGACY_STARTING_PROJECT_ID: &str = "__yvo_scratch__";
+
 /// Display name for the built-in Starting Point workspace.
 pub const STARTING_PROJECT_NAME: &str = "Starting Point";
 

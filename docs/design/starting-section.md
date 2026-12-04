@@ -117,7 +117,8 @@ Starting agents get a tailored orchestrator contract instead of the generic
 project-orchestrator contract. It should say, in addition to the existing
 coordinate-only rules:
 
-- You have no repository. Do not expect a branch or diff.
+- You have no repository. Do not treat the starting folder as a code worktree;
+  notes and plans are fine.
 - Inspect registered projects and arbitrary checkouts read-only when diagnosing
   the system.
 - Delegate code changes with `yvo agent delegate --project <id>` or
@@ -194,19 +195,21 @@ carrying a compatibility path.
   `scratch/` directory is left on disk for the user to delete.
 - New starting agents are always `AgentRole::Orchestrator`; the create path
   enforces it.
-- Fork/split of a starting agent keeps the orchestrator role.
+- Starting agents cannot be forked, and split-out targets a project, so neither
+  path can downgrade the role.
 
-Because no stored starting work needs to survive, the cleanup can be a one-time
-boot step rather than a data-preserving migration. If a legacy scratch folder is
-still referenced by a running session, leave it until that session is gone.
+Legacy scratch sessions and delegations are filtered out of the runtime at load
+so they cannot auto-reopen or surface stale pending work. Their SQLite rows and
+the old `scratch/` folder are left for the user to delete.
 
 ## What changes in the code
 
 Touch points:
 
-- `src/model.rs`: `STARTING_PROJECT_ID`, `STARTING_PROJECT_NAME`, `is_starting()`.
+- `src/model.rs`: `STARTING_PROJECT_ID`, `STARTING_PROJECT_NAME`,
+  `LEGACY_STARTING_PROJECT_ID`, `is_starting()`.
 - `src/app/mod.rs`: `LeftItem::Starting*` variants, top placement, selection
-  targets, `starting_project()`, mission-content detection.
+  targets, `starting_project()`, mission-content detection, legacy-row filtering.
 - `src/app/render.rs`: header label, empty state, name prompt, mission summary,
   promotion dialogs.
 - `src/app/sessions.rs`: create prompt, promotion prompt copy, palette actions.
