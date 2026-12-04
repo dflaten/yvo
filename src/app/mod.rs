@@ -1677,27 +1677,6 @@ impl LeftItem {
     }
 }
 
-/// Append the Starting Point header and either its agent rows or its single
-/// create row. Shared by the unfiltered and filtered sidebar builders.
-pub(crate) fn push_starting_section(
-    items: &mut Vec<LeftItem>,
-    session_indices: &[usize],
-    show_empty: bool,
-    add_separator: bool,
-) {
-    items.push(LeftItem::StartingHeader);
-    if session_indices.is_empty() {
-        if show_empty {
-            items.push(LeftItem::StartingEmpty);
-        }
-    } else {
-        items.extend(session_indices.iter().copied().map(LeftItem::Session));
-    }
-    if add_separator {
-        items.push(LeftItem::StartingSeparator);
-    }
-}
-
 /// A stable identity for the row selected in the left pane.
 ///
 /// The left pane stores its selection as an index into the rendered item
@@ -1755,21 +1734,27 @@ pub(crate) fn build_left_items_with_delegations(
     // above the project groups. An agent can be created here before the work
     // has a project; when the section is empty it shows one create row.
     if projects.iter().any(|project| project.is_starting()) {
-        let collapsed = collapsed_projects.contains(STARTING_PROJECT_ID);
-        let mut indices = Vec::new();
-        if !collapsed {
+        items.push(LeftItem::StartingHeader);
+        if !collapsed_projects.contains(STARTING_PROJECT_ID) {
+            let mut starting_sessions = 0usize;
             for (session_index, session) in sessions.iter().enumerate() {
                 if session.is_starting() && !session_in_related_section(session, &related_group_ids)
                 {
-                    indices.push(session_index);
+                    items.push(LeftItem::Session(session_index));
+                    starting_sessions += 1;
                 }
+            }
+            if starting_sessions == 0 {
+                items.push(LeftItem::StartingEmpty);
             }
         }
         // Delimit the section from the project groups below it. The header is
         // the label, so the separator is a plain rule.
         let has_more =
             projects.iter().any(|project| !project.is_starting()) || !related_groups.is_empty();
-        push_starting_section(&mut items, &indices, !collapsed, has_more);
+        if has_more {
+            items.push(LeftItem::StartingSeparator);
+        }
     }
 
     for (project_index, project) in projects.iter().enumerate() {

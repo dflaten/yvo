@@ -251,10 +251,15 @@ pub(crate) fn build_filtered_left_items_with_delegations(
             project_hit,
         );
         if project_hit || !matched.is_empty() {
-            // Keep the section visible when the project or one of its agents
-            // matches. The helper shows the create row when there are no agent
-            // matches to list.
-            push_starting_section(&mut items, &matched, true, true);
+            items.push(LeftItem::StartingHeader);
+            if matched.is_empty() {
+                // The project matched the query but has no agents. Keep the
+                // create affordance visible instead of showing a bare header.
+                items.push(LeftItem::StartingEmpty);
+            } else {
+                items.extend(matched.into_iter().map(LeftItem::Session));
+            }
+            items.push(LeftItem::StartingSeparator);
         }
     }
 
