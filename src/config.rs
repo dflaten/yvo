@@ -805,25 +805,35 @@ pub fn ensure_config(paths: &YvoPaths) -> Result<Config> {
     let mut config: Config = toml::from_str(&doc.to_string())
         .with_context(|| format!("failed to parse {}", paths.config_path.display()))?;
     config.providers.ensure_defaults();
-    warn_about_initial_prompt_args(&config);
     validate_project_envs(&config)?;
     Ok(config)
 }
 
-/// Warn when a provider opted into initial-prompt delivery without a
-/// placeholder. The launch path falls back to typing, which is safe but slower
-/// and timing-sensitive, so make the misconfiguration visible in the log.
-fn warn_about_initial_prompt_args(config: &Config) {
+/// Human-readable warnings for providers that opted into initial-prompt
+/// delivery without a `{prompt}` placeholder. The launch path falls back to
+/// typing, which is safe but timing-sensitive, so callers log these after the
+/// logger is initialized.
+pub(crate) fn initial_prompt_args_warnings(config: &Config) -> Vec<String> {
+    let mut warnings = Vec::new();
     for (name, provider) in &config.providers.commands {
         if let Some(args) = &provider.initial_prompt_args
             && !args.is_empty()
             && !args.iter().any(|arg| arg.contains("{prompt}"))
         {
-            crate::logger::warn(&format!(
+            warnings.push(format!(
                 "provider \"{name}\" has initial_prompt_args without a {{prompt}} placeholder; \
                  yvo will type initial prompts into the PTY instead"
             ));
         }
+    }
+    warnings
+}
+
+/// Write [`initial_prompt_args_warnings`] to the log. Call this only after
+/// `logger::init`; warnings emitted before initialization are dropped.
+pub(crate) fn log_initial_prompt_args_warnings(config: &Config) {
+    for warning in initial_prompt_args_warnings(config) {
+        crate::logger::warn(&warning);
     }
 }
 
@@ -1129,10 +1139,10 @@ fn ensure_stock_launch_modes(doc: &mut DocumentMut) -> bool {
 }
 
 /// Add stock `initial_prompt_args` to existing provider blocks that still use
-/// the stock command, args, and launch modes. A customized provider is left
-/// untouched so yvo never starts sending a prompt through flags the CLI may not
-/// support or duplicates a prompt flag already present in a custom launch mode.
-/// Returns whether the document changed.
+/// the stock command, args, and launch modes. A provider customized in any of
+/// those fields is left untouched so yvo never starts sending a prompt through
+/// flags the CLI may not support or duplicates a prompt flag already present in
+/// a custom launch mode. Returns whether the document changed.
 fn ensure_stock_initial_prompt_args(doc: &mut DocumentMut) -> bool {
     let Some(providers) = doc.get_mut("providers").and_then(Item::as_table_mut) else {
         return false;
@@ -4253,6 +4263,38 @@ dangerous = true
     }
 
     #[test]
+    fn initial_prompt_args_warnings_report_missing_placeholders() {
+        let mut config = Config::default();
+        config
+            .providers
+            .commands
+            .get_mut("claude")
+            .expect("claude")
+            .initial_prompt_args = Some(vec!["--initial-prompt".to_string()]);
+
+        let warnings = initial_prompt_args_warnings(&config);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("claude"));
+        assert!(warnings[0].contains("{prompt}"));
+
+        config
+            .providers
+            .commands
+            .get_mut("claude")
+            .expect("claude")
+            .initial_prompt_args = Some(vec!["{prompt}".to_string()]);
+        assert!(initial_prompt_args_warnings(&config).is_empty());
+
+        config
+            .providers
+            .commands
+            .get_mut("claude")
+            .expect("claude")
+            .initial_prompt_args = Some(Vec::new());
+        assert!(initial_prompt_args_warnings(&config).is_empty());
+    }
+
+    #[test]
     fn initial_prompt_args_can_be_disabled_explicitly() {
         let cfg = ProviderCommandConfig {
             command: "example".to_string(),
@@ -4655,6 +4697,30 @@ forward_scroll = true
                 .initial_prompt_args,
             None,
             "a custom launch mode may already pass a prompt flag"
+        );
+    }
+
+    #[test]
+    fn ensure_defaults_skips_initial_prompt_args_for_custom_args() {
+        let mut providers = ProvidersConfig {
+            commands: IndexMap::from([(
+                "opencode".to_string(),
+                ProviderCommandConfig {
+                    command: "opencode".to_string(),
+                    args: vec!["--custom".to_string()],
+                    ..Default::default()
+                },
+            )]),
+        };
+
+        providers.ensure_defaults();
+
+        assert_eq!(
+            providers
+                .get("opencode")
+                .expect("opencode")
+                .initial_prompt_args,
+            None
         );
     }
 

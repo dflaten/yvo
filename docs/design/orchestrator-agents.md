@@ -273,10 +273,11 @@ first-class.
 
 - **Control plane:** CLI ↔ TUI socket. Short JSON requests. The TUI owns all
   mutations, policy checks, and persistence.
-- **Data plane:** the child's PTY. Yvo delivers the initial prompt through the
-  provider's configured `initial_prompt_args` when available and otherwise types
-  it into the PTY; follow-ups are typed exactly like a user would. Yvo never
-  parses provider output for correctness.
+- **Data plane:** the child's PTY. For fresh launches, yvo delivers the initial
+  prompt through the provider's configured `initial_prompt_args` when available
+  and otherwise types it into the PTY; resume and fork launches always use the
+  typed path. Follow-ups are typed exactly like a user would. Yvo never parses
+  provider output for correctness.
 - **Durable side channel:** briefs, results, and inboxes live under
   `<config_dir>/delegations/`. They survive a missed socket callback and keep
   large prompts out of the 256 KiB control message limit.

@@ -2841,8 +2841,9 @@ impl App {
         thread::spawn(move || {
             let result = crate::config::ensure_config(&paths)
                 .map_err(|err| format!("{err:#}"))
-                .and_then(
-                    |mut config| match crate::config::validate_keys(&config.keys) {
+                .and_then(|mut config| {
+                    crate::config::log_initial_prompt_args_warnings(&config);
+                    match crate::config::validate_keys(&config.keys) {
                         Ok(()) => {
                             let bindings = RuntimeBindings::from_keys_config(&config.keys);
                             let store = SessionStore::open(&paths.sessions_db_path)
@@ -2864,8 +2865,8 @@ impl App {
                             Ok(config)
                         }
                         Err(message) => Err(message),
-                    },
-                );
+                    }
+                });
             let _ = tx.send(WorkerEvent::ConfigReloadReady(Box::new(result)));
         });
     }

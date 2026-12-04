@@ -2297,6 +2297,26 @@ mod tests {
     }
 
     #[test]
+    fn diff_summary_reports_initial_prompt_args_changes() {
+        let mut current = Config::default();
+        current
+            .providers
+            .commands
+            .get_mut("opencode")
+            .expect("opencode")
+            .initial_prompt_args = Some(Vec::new());
+
+        let changes = diff_summary_changes(&current);
+
+        assert!(
+            changes
+                .iter()
+                .any(|change| change.contains("providers.opencode.initial_prompt_args")),
+            "initial prompt args change was not reported: {changes:?}"
+        );
+    }
+
+    #[test]
     fn diff_str_records_change() {
         let mut changes = Vec::new();
         diff_str(&mut changes, "test.key", "old", "new");

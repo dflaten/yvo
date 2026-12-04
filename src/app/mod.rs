@@ -2554,6 +2554,7 @@ impl App {
         let mut config = ensure_config(&paths)?;
 
         logger::init(&config.logging, &paths);
+        crate::config::log_initial_prompt_args_warnings(&config);
         logger::info("bootstrapping yvo");
 
         // Validate and build runtime keybindings from config.
