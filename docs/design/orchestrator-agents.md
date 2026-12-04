@@ -123,8 +123,12 @@ Relevant constraints in the current implementation:
 - `DEFAULT_CONTROL_TIMEOUT = 120s`; the server caps a request at 600s.
 - `split_out_in_flight` and `create_agent_in_flight` are global booleans, so only
   one related worktree can be created at a time.
-- The handoff prompt is flattened to one line and typed into the child PTY after
-  the child produces its first output (`write_bytes_after_first_output`).
+- The handoff prompt is delivered through the provider's configured
+  `initial_prompt_args` when available for fresh creates (for example OpenCode
+  `--prompt`, Codex's and Claude's positional prompt, or Copilot's `-i`).
+  Providers without a matching flag, plus resume and fork launches, fall back to
+  a flattened one-line prompt typed into the child PTY after first output
+  (`write_bytes_after_first_output`).
 - `YVO_BIN`, `YVO_SESSION_ID`, `YVO_AGENT_ID`, `YVO_PROJECT_ID`,
   `YVO_WORKTREE_PATH`, `YVO_BRANCH`, `YVO_PROVIDER`, `YVO_AGENT_TITLE`,
   `YVO_AGENT_ROLE`, and `YVO_LAUNCH_MODE` are
@@ -162,8 +166,10 @@ child's diff. A delegation-aware diff base is required.
 - No completion signal; the parent cannot tell success from a provider crash.
 - No follow-up loop, cancellation, or integration.
 - No UI hierarchy beyond one flat row per child.
-- Prompt delivery is fragile: a first-run trust prompt can eat the typed text,
-  and the prompt must fit the socket limit and survive newline flattening.
+- Prompt delivery is fragile when a provider has no initial-prompt flag: a
+  first-run trust prompt can eat the typed text, and the prompt must fit the
+  socket limit and survive newline flattening. Providers that declare
+  `initial_prompt_args` avoid the typed path for fresh launches.
 
 ---
 
@@ -267,9 +273,11 @@ first-class.
 
 - **Control plane:** CLI ↔ TUI socket. Short JSON requests. The TUI owns all
   mutations, policy checks, and persistence.
-- **Data plane:** the child's PTY. Yvo types the initial prompt and follow-ups
-  into it exactly like a user would. Yvo never parses provider output for
-  correctness.
+- **Data plane:** the child's PTY. For fresh launches, yvo delivers the initial
+  prompt through the provider's configured `initial_prompt_args` when available
+  and otherwise types it into the PTY; resume and fork launches always use the
+  typed path. Follow-ups are typed exactly like a user would. Yvo never parses
+  provider output for correctness.
 - **Durable side channel:** briefs, results, and inboxes live under
   `<config_dir>/delegations/`. They survive a missed socket callback and keep
   large prompts out of the 256 KiB control message limit.
@@ -738,8 +746,8 @@ explicit failure is preserved.
 
 ### 7.1 The completion contract
 
-Every generated brief ends with a mandatory completion section. The typed
-initial prompt is short and points at the brief:
+Every generated brief ends with a mandatory completion section. The initial
+prompt is short and points at the brief:
 
 ```text
 You are a delegated yvo agent. Read the task brief at
@@ -749,8 +757,8 @@ your summary on stdin. If you need a decision, use --status blocked.
 ```
 
 The generated brief contains the full instructions, including a here-doc example
-for the summary. This keeps the typed prompt one line and avoids newline
-flattening problems.
+for the summary. This keeps the prompt one line and avoids newline flattening
+problems.
 
 ### 7.2 `yvo agent finish`
 
@@ -1737,7 +1745,7 @@ If you need input, use `--status blocked` and put the question in the summary.
 If you failed, use `--status failed` and include the error and what you tried.
 ````
 
-The typed initial prompt points at this file and repeats the finish command in a
+The initial prompt points at this file and repeats the finish command in a
 single line:
 
 ```text

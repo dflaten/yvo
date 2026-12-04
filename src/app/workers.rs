@@ -1832,13 +1832,13 @@ impl App {
                 self.reload_changed_files_quiet();
             }
 
-            if let Some(prompt) = handoff_prompt.as_deref()
+            if initial_prompt_args_for_request(&request).is_none()
+                && let Some(prompt) = handoff_prompt.as_deref()
                 && let Some(provider) = self.providers.get(&session.id)
             {
                 // A raw newline would submit the prompt early in most agent
                 // TUIs, so flatten it into a single instruction line.
-                let flattened = prompt.replace(['\r', '\n'], " ");
-                let mut payload = flattened.replace('\0', "").into_bytes();
+                let mut payload = one_line_prompt(prompt).into_bytes();
                 if !payload.ends_with(b"\r") {
                     payload.push(b'\r');
                 }
@@ -2841,8 +2841,9 @@ impl App {
         thread::spawn(move || {
             let result = crate::config::ensure_config(&paths)
                 .map_err(|err| format!("{err:#}"))
-                .and_then(
-                    |mut config| match crate::config::validate_keys(&config.keys) {
+                .and_then(|mut config| {
+                    crate::config::log_initial_prompt_args_warnings(&config);
+                    match crate::config::validate_keys(&config.keys) {
                         Ok(()) => {
                             let bindings = RuntimeBindings::from_keys_config(&config.keys);
                             let store = SessionStore::open(&paths.sessions_db_path)
@@ -2864,8 +2865,8 @@ impl App {
                             Ok(config)
                         }
                         Err(message) => Err(message),
-                    },
-                );
+                    }
+                });
             let _ = tx.send(WorkerEvent::ConfigReloadReady(Box::new(result)));
         });
     }
@@ -4579,9 +4580,32 @@ pub(crate) fn run_agent_launch_job(request: AgentLaunchRequest, worker_tx: Sende
     )));
 }
 
+fn one_line_prompt(prompt: &str) -> String {
+    prompt.replace(['\r', '\n'], " ").replace('\0', "")
+}
+
+/// Initial-prompt flags for a fresh create. Resume and fork launches keep the
+/// existing conversation and use the typed-delivery path instead, so provider
+/// resume/fork subcommands stay intact.
+fn initial_prompt_args_for_request(request: &AgentLaunchRequest) -> Option<Vec<String>> {
+    if request.resume || request.fork_provider_session {
+        return None;
+    }
+    let AgentLaunchKind::Create {
+        handoff_prompt: Some(prompt),
+        ..
+    } = &request.kind
+    else {
+        return None;
+    };
+    request
+        .provider_config
+        .initial_prompt_args_for(&one_line_prompt(prompt))
+}
+
 fn launch_args_for_request(request: &AgentLaunchRequest) -> Vec<String> {
     let mode = request.session.launch_mode.as_deref();
-    if request.fork_provider_session {
+    let mut args = if request.fork_provider_session {
         let mut args = request.provider_config.args.clone();
         if let Some(mode_args) = request.provider_config.launch_mode_args(mode) {
             args.extend(mode_args.iter().cloned());
@@ -4592,13 +4616,18 @@ fn launch_args_for_request(request: &AgentLaunchRequest) -> Vec<String> {
                 .fork_args_for(request.provider_session_id.as_deref())
                 .expect("fork launch requires configured fork arguments and a provider session ID"),
         );
-        return args;
+        args
+    } else {
+        request.provider_config.interactive_args_with_mode(
+            request.resume,
+            request.provider_session_id.as_deref(),
+            mode,
+        )
+    };
+    if let Some(initial_args) = initial_prompt_args_for_request(request) {
+        args.extend(initial_args);
     }
-    request.provider_config.interactive_args_with_mode(
-        request.resume,
-        request.provider_session_id.as_deref(),
-        mode,
-    )
+    args
 }
 
 pub(crate) fn browser_entries(dir: &Path) -> Vec<BrowserEntry> {
@@ -6772,6 +6801,9 @@ mod tests {
                                 )
                             );
                             assert!(prompt.contains("You may write mission notes"));
+                            let args = launch_args_for_request(&data.request);
+                            assert_eq!(args[args.len() - 2], "--prompt");
+                            assert_eq!(args[args.len() - 1], one_line_prompt(prompt));
                         }
                         _ => panic!("expected create launch"),
                     }
@@ -7646,6 +7678,167 @@ JSON"#,
             launch_args_for_request(&request),
             ["--model", "m", "--agent", "build"]
         );
+    }
+
+    #[test]
+    fn launch_args_deliver_the_initial_prompt_after_base_and_mode_args() {
+        let tmp = tempdir().expect("tempdir");
+        let mut session = test_session(tmp.path());
+        session.launch_mode = Some("build".to_string());
+        let request = AgentLaunchRequest {
+            session,
+            provider_config: ProviderCommandConfig {
+                command: "opencode".to_string(),
+                args: vec!["--model".to_string(), "m".to_string()],
+                launch_modes: std::collections::BTreeMap::from([(
+                    "build".to_string(),
+                    vec!["--agent".to_string(), "build".to_string()],
+                )]),
+                initial_prompt_args: Some(vec!["--prompt".to_string(), "{prompt}".to_string()]),
+                ..Default::default()
+            },
+            provider_session_id: None,
+            resume: false,
+            fork_provider_session: false,
+            pty_size: (24, 80),
+            scrollback_lines: 1_000,
+            env: Vec::new(),
+            source_pr: None,
+            kind: AgentLaunchKind::Create {
+                status_message: "created".to_string(),
+                repo_path: tmp.path().to_string_lossy().to_string(),
+                owns_worktree: false,
+                startup_result: None,
+                request_id: None,
+                focus_on_ready: true,
+                handoff_prompt: Some("You are the orchestrator.\nDo not edit.".to_string()),
+                project_added: false,
+                delegation_id: None,
+            },
+        };
+
+        assert_eq!(
+            launch_args_for_request(&request),
+            [
+                "--model",
+                "m",
+                "--agent",
+                "build",
+                "--prompt",
+                "You are the orchestrator. Do not edit.",
+            ]
+        );
+    }
+
+    #[test]
+    fn launch_args_skip_the_initial_prompt_when_resuming() {
+        let tmp = tempdir().expect("tempdir");
+        let request = AgentLaunchRequest {
+            session: test_session(tmp.path()),
+            provider_config: ProviderCommandConfig {
+                command: "opencode".to_string(),
+                initial_prompt_args: Some(vec!["--prompt".to_string(), "{prompt}".to_string()]),
+                ..Default::default()
+            },
+            provider_session_id: Some("ses_123".to_string()),
+            resume: true,
+            fork_provider_session: false,
+            pty_size: (24, 80),
+            scrollback_lines: 1_000,
+            env: Vec::new(),
+            source_pr: None,
+            kind: AgentLaunchKind::Create {
+                status_message: "resumed".to_string(),
+                repo_path: tmp.path().to_string_lossy().to_string(),
+                owns_worktree: false,
+                startup_result: None,
+                request_id: None,
+                focus_on_ready: true,
+                handoff_prompt: Some("contract".to_string()),
+                project_added: false,
+                delegation_id: None,
+            },
+        };
+
+        assert!(
+            launch_args_for_request(&request).is_empty(),
+            "resuming must not replace the provider's resume args with a fresh prompt"
+        );
+    }
+
+    #[test]
+    fn launch_args_skip_the_initial_prompt_when_forking() {
+        let tmp = tempdir().expect("tempdir");
+        let request = AgentLaunchRequest {
+            session: test_session(tmp.path()),
+            provider_config: ProviderCommandConfig {
+                command: "opencode".to_string(),
+                fork_args: Some(vec![
+                    "--session".to_string(),
+                    "{provider_session_id}".to_string(),
+                    "--fork".to_string(),
+                ]),
+                initial_prompt_args: Some(vec!["--prompt".to_string(), "{prompt}".to_string()]),
+                ..Default::default()
+            },
+            provider_session_id: Some("ses_source".to_string()),
+            resume: false,
+            fork_provider_session: true,
+            pty_size: (24, 80),
+            scrollback_lines: 1_000,
+            env: Vec::new(),
+            source_pr: None,
+            kind: AgentLaunchKind::Create {
+                status_message: "forked".to_string(),
+                repo_path: tmp.path().to_string_lossy().to_string(),
+                owns_worktree: false,
+                startup_result: None,
+                request_id: None,
+                focus_on_ready: true,
+                handoff_prompt: Some("contract".to_string()),
+                project_added: false,
+                delegation_id: None,
+            },
+        };
+
+        assert_eq!(
+            launch_args_for_request(&request),
+            ["--session", "ses_source", "--fork"],
+            "fork launches keep the provider fork args and skip the fresh prompt"
+        );
+    }
+
+    #[test]
+    fn launch_args_skip_the_initial_prompt_without_provider_support() {
+        let tmp = tempdir().expect("tempdir");
+        let request = AgentLaunchRequest {
+            session: test_session(tmp.path()),
+            provider_config: ProviderCommandConfig {
+                command: "custom-agent".to_string(),
+                initial_prompt_args: None,
+                ..Default::default()
+            },
+            provider_session_id: None,
+            resume: false,
+            fork_provider_session: false,
+            pty_size: (24, 80),
+            scrollback_lines: 1_000,
+            env: Vec::new(),
+            source_pr: None,
+            kind: AgentLaunchKind::Create {
+                status_message: "created".to_string(),
+                repo_path: tmp.path().to_string_lossy().to_string(),
+                owns_worktree: false,
+                startup_result: None,
+                request_id: None,
+                focus_on_ready: true,
+                handoff_prompt: Some("contract".to_string()),
+                project_added: false,
+                delegation_id: None,
+            },
+        };
+
+        assert!(launch_args_for_request(&request).is_empty());
     }
 
     #[test]

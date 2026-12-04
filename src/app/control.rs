@@ -2152,7 +2152,8 @@ fn truncate_summary(text: &str, max_bytes: usize) -> String {
 /// Shared closing rules for orchestrator contracts.
 const ORCHESTRATOR_RESULT_RULES: &str = "Wait for results, review child diffs and pull requests, and report integration recommendations to the user. If a child is blocked, answer it. If integration requires a human, ask the user instead of editing an agent worktree.";
 
-/// One-line contract typed into an orchestrator agent after its first output.
+/// One-line contract delivered to an orchestrator agent, either through the
+/// provider's configured `initial_prompt_args` or typed after its first output.
 ///
 /// The full role rules live in the `yvo-orchestrate` skill and AGENTS.md; this
 /// prompt makes the role explicit for providers that do not load the skill.

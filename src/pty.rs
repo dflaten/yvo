@@ -301,9 +301,10 @@ impl PtyClient {
     }
 
     /// Write bytes from a background thread once the child has produced its
-    /// first output. Used for split-out handoff prompts so the prompt is not
-    /// typed into a provider that is still initializing, and so a large paste
-    /// cannot block the UI thread.
+    /// first output. Used for handoff prompts when the provider has no
+    /// initial-prompt args and for resume/fork launches, so the prompt is not
+    /// typed into a provider that is still initializing and a large paste cannot
+    /// block the UI thread.
     ///
     /// Best-effort: the write happens after `timeout` even if the child never
     /// produces output, and it cannot help when a provider's first output is

@@ -677,6 +677,9 @@ fn diff_providers(changes: &mut Vec<String>, defaults: &Config, current: &Config
                 if default_cfg.launch_modes != current_cfg.launch_modes {
                     changes.push(format!("providers.{name}.launch_modes: (changed)"));
                 }
+                if default_cfg.initial_prompt_args != current_cfg.initial_prompt_args {
+                    changes.push(format!("providers.{name}.initial_prompt_args: (changed)"));
+                }
             }
             None => {
                 changes.push(format!("providers.{name}: (removed)"));
@@ -2290,6 +2293,26 @@ mod tests {
                 .iter()
                 .any(|change| change.contains("providers.opencode.launch_modes")),
             "provider launch mode change was not reported: {changes:?}"
+        );
+    }
+
+    #[test]
+    fn diff_summary_reports_initial_prompt_args_changes() {
+        let mut current = Config::default();
+        current
+            .providers
+            .commands
+            .get_mut("opencode")
+            .expect("opencode")
+            .initial_prompt_args = Some(Vec::new());
+
+        let changes = diff_summary_changes(&current);
+
+        assert!(
+            changes
+                .iter()
+                .any(|change| change.contains("providers.opencode.initial_prompt_args")),
+            "initial prompt args change was not reported: {changes:?}"
         );
     }
 
