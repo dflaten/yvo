@@ -9871,11 +9871,13 @@ not_a_real_action = ["x"]
                 input,
                 randomize_name,
                 focus,
+                role,
                 ..
             } => {
                 assert!(matches!(request, CreateAgentRequest::NewProject { .. }));
                 assert!(input.text.is_empty());
                 assert!(!*randomize_name);
+                assert!(!role.is_orchestrator());
                 assert_eq!(*focus, NameNewAgentFocus::Input);
             }
             other => panic!("expected name-new-agent prompt, got {other:?}"),
@@ -9884,6 +9886,57 @@ not_a_real_action = ["x"]
         assert_eq!(
             app.status.message(),
             "Branch check complete for \"demo\". Confirm or edit the agent name to continue."
+        );
+    }
+
+    #[test]
+    fn submitting_a_scratch_name_prompt_creates_an_orchestrator_session() {
+        let mut app = test_app(default_bindings());
+        let mut scratch = app.projects[0].clone();
+        scratch.id = SCRATCH_PROJECT_ID.to_string();
+        scratch.name = crate::model::SCRATCH_PROJECT_NAME.to_string();
+        scratch.path = app.paths.scratch_root().to_string_lossy().to_string();
+        scratch.leading_branch = None;
+        scratch.current_branch = String::new();
+        app.projects.push(scratch);
+        app.config
+            .providers
+            .commands
+            .get_mut("codex")
+            .expect("codex provider")
+            .command = "true".to_string();
+
+        app.create_scratch_agent().expect("scratch prompt opens");
+        match &mut app.prompt {
+            PromptState::NameNewAgent { input, .. } => input.set_text("notes".to_string()),
+            other => panic!("expected scratch name prompt, got {other:?}"),
+        }
+
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("submit scratch name prompt");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            app.drain_events();
+            if app.sessions.iter().any(|session| session.is_scratch()) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "scratch agent creation did not complete; status: {}",
+                app.status.message()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let session = app
+            .sessions
+            .iter()
+            .find(|session| session.is_scratch())
+            .expect("scratch session");
+        assert!(
+            session.role.is_orchestrator(),
+            "submitting the scratch name prompt should persist the orchestrator role"
         );
     }
 

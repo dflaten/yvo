@@ -28,6 +28,8 @@ yvo organizes work around **projects** (git repos) and **agents** (worktree sess
 
 Not every session starts as a project. The left pane always shows a **Scratch (ad-hoc)** group below your projects. A scratch agent runs in its own folder under yvo's data directory and is not attached to a git repository, which is useful for ad-hoc questions, throwaway scripts, or planning before the work has a home. Scratch agents support the same provider launch, resume, terminal, macro, rename, and delete workflows as project agents, but the right files/diff pane is hidden while a scratch agent is selected because there is no repository to diff against. Set `ui.hide_scratch_right_pane = false` in your config to show a workspace info pane instead.
 
+Scratch agents default to the **orchestrator** role: they are the cross-repository control surface, so a new scratch agent starts as a coordinate-only agent that inspects read-only and delegates code changes to workers. The name prompt still shows the **Orchestrator (coordinate only)** checkbox; uncheck it when you want a plain scratch worker that can edit the scratch workspace directly.
+
 When scratch work grows into something real, use `convert-scratch-to-project` to turn it into a new project: yvo copies the files to a destination you choose, initializes git with an initial commit, registers the project, creates a managed worktree, and repoints the existing session. The initial commit uses your configured git identity, or a neutral yvo identity when git has none configured, so a missing identity does not block the conversion. Use `move-scratch-to-project` to instead copy the work into a fresh worktree of an existing project; files that only exist in that project are kept. Both conversions keep the original scratch folder as a backup; inactive unreferenced scratch folders are removed by the same `cleanup-worktrees` review flow as old worktrees.
 
 Already have a Git worktree you want yvo to use? The `new-agent-from-worktree` command in the palette lets you pick from existing worktrees for the selected project. If the worktree is already managed by yvo, yvo reuses it and reconnects like a continuable session; if it's outside yvo's managed worktree directory, yvo copies it into a fresh managed worktree first so the original checkout is left alone.
@@ -171,6 +173,11 @@ Custom providers without a build profile fall back to plain provider args. Pass
 `--mode build` to select the profile explicitly, or `--mode none` to launch with
 the provider's plain args. Providers define named profiles in
 `[providers.<name>.launch_modes]`.
+
+Scratch agents default to the orchestrator role because they are typically the
+cross-repository control surface for delegated work. Uncheck the **Orchestrator
+(coordinate only)** checkbox in the scratch name prompt to create a scratch
+worker that edits its workspace directly instead.
 
 Agents created with the **Orchestrator** checkbox coordinate instead of editing:
 they are expected to inspect read-only, delegate every code change to a worker,
