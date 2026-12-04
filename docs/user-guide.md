@@ -26,11 +26,11 @@ Every agent runs through a PTY, the same pseudo-terminal your shell uses. That m
 
 yvo organizes work around **projects** (git repos) and **agents** (worktree sessions). When you create an agent, yvo branches off a new git worktree so the agent has its own isolated copy of the code. No conflicts with your main checkout, no stepping on other agents' changes.
 
-Not every session starts as a project. The left pane always shows a **Scratch (ad-hoc)** group below your projects. A scratch agent runs in its own folder under yvo's data directory and is not attached to a git repository, which is useful for ad-hoc questions, throwaway scripts, or planning before the work has a home. Scratch agents support the same provider launch, resume, terminal, macro, rename, and delete workflows as project agents, but the right files/diff pane is hidden while a scratch agent is selected because there is no repository to diff against. Set `ui.hide_scratch_right_pane = false` in your config to show a workspace info pane instead.
+Not every session starts as a project. The left pane always shows a **Starting Point** section at the top. A starting agent is a coordinate-only orchestrator that runs in its own folder under yvo's data directory and is not attached to a git repository. Use it for cross-repository work that needs orchestration, troubleshooting the system across repositories, or exploring an idea that does not belong to any project yet. Starting agents support the same provider launch, resume, terminal, macro, rename, and delete workflows as project agents, but the right pane shows a mission view instead of files and diffs.
 
-Scratch agents default to the **orchestrator** role: they are the cross-repository control surface, so a new scratch agent starts as a coordinate-only agent that inspects read-only and delegates code changes to workers. The name prompt still shows the **Orchestrator (coordinate only)** checkbox; uncheck it when you want a plain scratch worker that can edit the scratch workspace directly.
+Starting agents are always **orchestrators**: they inspect read-only and delegate every code change to a worker. There is no role checkbox in the Starting Point prompt, because the role is part of what the section means. Starting Point is not a code sandbox; if you want a throwaway script or prototype, create or pick a project.
 
-When scratch work grows into something real, use `convert-scratch-to-project` to turn it into a new project: yvo copies the files to a destination you choose, initializes git with an initial commit, registers the project, creates a managed worktree, and repoints the existing session. The initial commit uses your configured git identity, or a neutral yvo identity when git has none configured, so a missing identity does not block the conversion. Use `move-scratch-to-project` to instead copy the work into a fresh worktree of an existing project; files that only exist in that project are kept. Both conversions keep the original scratch folder as a backup; inactive unreferenced scratch folders are removed by the same `cleanup-worktrees` review flow as old worktrees.
+When starting work grows into something real, use `promote-starting-point` to turn it into a new project: yvo copies the files to a destination you choose, initializes git with an initial commit, registers the project, creates a managed worktree, and repoints the existing session. Use `attach-starting-point` to instead copy the work into a fresh worktree of an existing project; files that only exist in that project are kept. Both actions keep the original starting folder as a backup; inactive unreferenced starting folders are removed by the same `cleanup-worktrees` review flow as old worktrees.
 
 Already have a Git worktree you want yvo to use? The `new-agent-from-worktree` command in the palette lets you pick from existing worktrees for the selected project. If the worktree is already managed by yvo, yvo reuses it and reconnects like a continuable session; if it's outside yvo's managed worktree directory, yvo copies it into a fresh managed worktree first so the original checkout is left alone.
 
@@ -138,7 +138,7 @@ The right pane lists changed files, opens syntax-highlighted diffs, and keeps qu
 
 **AI commit messages:** Stage your changes, hit a key, and yvo sends the diff to your provider in oneshot mode. It drafts a commit message using Conventional Commits, you tweak it (or don't), and commit. The prompt is customizable once in `config.toml` for the whole app.
 
-**PR tracking:** With the `gh` CLI installed, yvo tracks pull requests for your agent branches and shows status pills right in the interface. The right pane gets a focusable **Pull Requests** section above Changes that lists the selected worktree's PRs, its detected stack, and PRs from related agents in other repos. Select a mission's orchestrator and the section rolls up the PRs from every agent in that mission, including a scratch orchestrator whose children work in repositories. Stack parents are detected automatically from each PR's base branch; the command palette can link a parent manually when a stack was created outside yvo. yvo tracks PRs created by your agents, so agent skills and prompts remain in control of the PR title, body, and base branch. Agents can also run `yvo pr list` to inspect related PRs and `yvo pr link <url|#num>` to associate a PR with their worktree explicitly.
+**PR tracking:** With the `gh` CLI installed, yvo tracks pull requests for your agent branches and shows status pills right in the interface. The right pane gets a focusable **Pull Requests** section above Changes that lists the selected worktree's PRs, its detected stack, and PRs from related agents in other repos. Select a mission's orchestrator and the section rolls up the PRs from every agent in that mission, including a starting orchestrator whose children work in repositories. Stack parents are detected automatically from each PR's base branch; the command palette can link a parent manually when a stack was created outside yvo. yvo tracks PRs created by your agents, so agent skills and prompts remain in control of the PR title, body, and base branch. Agents can also run `yvo pr list` to inspect related PRs and `yvo pr link <url|#num>` to associate a PR with their worktree explicitly.
 
 ## Companion Terminals
 
@@ -174,17 +174,16 @@ Custom providers without a build profile fall back to plain provider args. Pass
 the provider's plain args. Providers define named profiles in
 `[providers.<name>.launch_modes]`.
 
-Scratch agents default to the orchestrator role because they are typically the
-cross-repository control surface for delegated work. Uncheck the **Orchestrator
-(coordinate only)** checkbox in the scratch name prompt to create a scratch
-worker that edits its workspace directly instead.
+Starting agents are always orchestrators because they are the cross-repository
+control surface for delegated work. There is no role checkbox in the Starting
+Point prompt.
 
 Agents created with the **Orchestrator** checkbox coordinate instead of editing:
 they are expected to inspect read-only, delegate every code change to a worker,
 review results, and ask the user to integrate when agent integration is disabled.
 A mission can span repositories, so its **Orchestrated work** heading and mission
 row use the origin agent's branch name rather than the source project name. Child
-rows still show their own project so multi-repo work stays clear. Scratch
+rows still show their own project so multi-repo work stays clear. Starting
 missions have no repository branch and keep their display title.
 
 Each child gets a durable brief and reports back with `yvo agent finish`. The

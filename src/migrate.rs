@@ -1,7 +1,7 @@
 //! One-time migration from the legacy dux config directory to yvo.
 //!
 //! The rename from dux to yvo changes the default user-state directory,
-//! runtime file names, the scratch project id, and the theme/log settings in
+//! runtime file names, the starting project id, and the theme/log settings in
 //! `config.toml`. Existing installs keep their data under the old directory,
 //! so this module moves that directory into place and rewrites the paths
 //! stored in SQLite plus the git worktree admin files.
@@ -23,8 +23,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::config::{self, YvoPaths};
 use crate::lockfile::{AcquireError, SingleInstanceLock};
 
-const LEGACY_SCRATCH_PROJECT_ID: &str = "__dux_scratch__";
-const SCRATCH_PROJECT_ID: &str = "__yvo_scratch__";
+const LEGACY_STARTING_PROJECT_ID: &str = "__dux_scratch__";
+const STARTING_PROJECT_ID: &str = "__yvo_starting__";
 
 /// A validated plan for moving the legacy dux directory into the yvo location.
 #[derive(Clone, Debug)]
@@ -39,7 +39,7 @@ pub struct MigrationSummary {
     pub session_paths: usize,
     pub delegation_paths: usize,
     pub project_paths: usize,
-    pub scratch_rows: usize,
+    pub starting_rows: usize,
     pub config_updated: bool,
     pub worktrees_repaired: usize,
     pub warnings: Vec<String>,
@@ -81,7 +81,7 @@ pub fn plan(paths: &YvoPaths) -> Result<Option<MigrationPlan>> {
 }
 
 /// Move the legacy directory into place and rewrite everything that stores a
-/// path or the old scratch project id.
+/// path or the old starting project id.
 pub fn execute(plan: MigrationPlan) -> Result<MigrationSummary> {
     // Hold the legacy single-instance lock for the whole move. A stale
     // lockfile is harmless; a live dux process is not, and must be closed
@@ -132,7 +132,7 @@ pub fn execute(plan: MigrationPlan) -> Result<MigrationSummary> {
         summary.session_paths = db_summary.session_paths;
         summary.delegation_paths = db_summary.delegation_paths;
         summary.project_paths = db_summary.project_paths;
-        summary.scratch_rows = db_summary.scratch_rows;
+        summary.starting_rows = db_summary.starting_rows;
     }
 
     // Repair every worktree under the moved root, not only the ones that still
@@ -202,7 +202,7 @@ struct DbSummary {
     session_paths: usize,
     delegation_paths: usize,
     project_paths: usize,
-    scratch_rows: usize,
+    starting_rows: usize,
 }
 
 fn rewrite_database(db_path: &Path, old_root: &Path, new_root: &Path) -> Result<DbSummary> {
@@ -240,19 +240,21 @@ fn rewrite_database(db_path: &Path, old_root: &Path, new_root: &Path) -> Result<
         }
     }
 
-    let scratch_columns: &[(&str, &str)] = &[
+    let starting_columns: &[(&str, &str)] = &[
         ("agent_sessions", "project_id"),
         ("deleted_agent_sessions", "project_id"),
         ("agent_delegations", "project_id"),
         ("projects", "id"),
     ];
-    for (table, column) in scratch_columns {
+    for (table, column) in starting_columns {
         if !table_exists(&tx, table)? || !column_exists(&tx, table, column)? {
             continue;
         }
         let sql = format!("update {table} set {column} = ?1 where {column} = ?2");
-        summary.scratch_rows +=
-            tx.execute(&sql, params![SCRATCH_PROJECT_ID, LEGACY_SCRATCH_PROJECT_ID])?;
+        summary.starting_rows += tx.execute(
+            &sql,
+            params![STARTING_PROJECT_ID, LEGACY_STARTING_PROJECT_ID],
+        )?;
     }
 
     tx.commit()?;
@@ -668,7 +670,7 @@ name = "local"
         assert_eq!(summary.session_paths, 2);
         assert_eq!(summary.delegation_paths, 2);
         assert_eq!(summary.project_paths, 0);
-        assert_eq!(summary.scratch_rows, 1);
+        assert_eq!(summary.starting_rows, 1);
 
         let conn = Connection::open(&db_path).expect("reopen db");
         let worktree: String = conn
@@ -686,7 +688,7 @@ name = "local"
                 |row| row.get(0),
             )
             .expect("scratch id");
-        assert_eq!(scratch, SCRATCH_PROJECT_ID);
+        assert_eq!(scratch, STARTING_PROJECT_ID);
         let sibling: String = conn
             .query_row(
                 "select worktree_path from agent_sessions where id = 's2'",

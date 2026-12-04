@@ -866,7 +866,7 @@ pub fn create_worktree_from_start_point(
 /// The user's configured git identity is used when available. When git has no
 /// identity configured, a neutral `yvo <yvo@localhost>` identity is applied to
 /// the initial commit only (via `-c`, never persisted into the repository), so
-/// converting a scratch agent into a project never fails just because git
+/// converting a starting agent into a project never fails just because git
 /// identity is missing. The user can amend or re-author the commit later.
 pub fn init_repository_with_initial_commit(path: &Path) -> Result<()> {
     init_repository_with_initial_commit_and_identity(path, None)

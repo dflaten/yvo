@@ -46,7 +46,7 @@ use crate::logger;
 use crate::model::{
     AgentGroup, AgentSession, BaseMode, ChangedFile, CompanionTerminalStatus, Delegation,
     DelegationResult, DelegationState, Project, ProjectBranchStatus, ProviderKind,
-    SCRATCH_PROJECT_ID, SCRATCH_PROJECT_NAME, SessionStatus, SessionSurface,
+    STARTING_PROJECT_ID, STARTING_PROJECT_NAME, SessionStatus, SessionSurface,
 };
 use crate::provider;
 use crate::pty::PtyClient;
@@ -156,7 +156,7 @@ pub struct App {
     pub(crate) terminal_return_to_list: bool,
     pub(crate) terminal_counter: usize,
     pub(crate) create_agent_in_flight: bool,
-    pub(crate) scratch_conversion_in_flight: bool,
+    pub(crate) starting_conversion_in_flight: bool,
     pub(crate) agent_launches_in_flight: HashSet<String>,
     pub(crate) pulls_in_flight: HashSet<String>,
     pub(crate) rebases_in_flight: HashSet<String>,
@@ -925,12 +925,12 @@ pub(crate) enum PromptState {
         input: TextInput,
         rename_branch: bool,
     },
-    ConvertScratchToProject {
+    PromoteStartingPoint {
         session_id: String,
         session_label: String,
         input: TextInput,
     },
-    PickScratchProject {
+    PickStartingProject {
         session_id: String,
         session_label: String,
         projects: Vec<Project>,
@@ -1659,15 +1659,20 @@ pub(crate) enum LeftItem {
     EmptyProjectsSeparator,
     RelatedSeparator,
     RelatedGroupLabel(usize),
-    ScratchHeader,
-    ScratchSeparator,
+    StartingHeader,
+    /// The single create row shown when Starting Point has no agents.
+    StartingEmpty,
+    StartingSeparator,
 }
 
 impl LeftItem {
     pub(crate) fn is_selectable(self) -> bool {
         matches!(
             self,
-            LeftItem::Project(_) | LeftItem::Session(_) | LeftItem::ScratchHeader
+            LeftItem::Project(_)
+                | LeftItem::Session(_)
+                | LeftItem::StartingHeader
+                | LeftItem::StartingEmpty
         )
     }
 }
@@ -1684,8 +1689,8 @@ pub(crate) enum LeftSelectionTarget {
     Project(String),
     /// An agent session, identified by its session id.
     Session(String),
-    /// The built-in scratch workspace header.
-    Scratch,
+    /// The built-in Starting Point workspace header.
+    Starting,
 }
 
 #[cfg(test)]
@@ -1716,7 +1721,7 @@ pub(crate) fn build_left_items_with_delegations(
 ) -> Vec<LeftItem> {
     let project_count = projects
         .iter()
-        .filter(|project| !project.is_scratch())
+        .filter(|project| !project.is_starting())
         .count();
     let split_empty_projects = empty_project_separator_min_projects > 0
         && project_count >= usize::from(empty_project_separator_min_projects);
@@ -1725,8 +1730,35 @@ pub(crate) fn build_left_items_with_delegations(
     let mut items = Vec::new();
     let mut empty_projects = Vec::new();
 
+    // Starting Point is the entry point, so it stays at the top of the sidebar
+    // above the project groups. An agent can be created here before the work
+    // has a project; when the section is empty it shows one create row.
+    if projects.iter().any(|project| project.is_starting()) {
+        items.push(LeftItem::StartingHeader);
+        if !collapsed_projects.contains(STARTING_PROJECT_ID) {
+            let mut starting_sessions = 0usize;
+            for (session_index, session) in sessions.iter().enumerate() {
+                if session.is_starting() && !session_in_related_section(session, &related_group_ids)
+                {
+                    items.push(LeftItem::Session(session_index));
+                    starting_sessions += 1;
+                }
+            }
+            if starting_sessions == 0 {
+                items.push(LeftItem::StartingEmpty);
+            }
+        }
+        // Delimit the section from the project groups below it. The header is
+        // the label, so the separator is a plain rule.
+        let has_more =
+            projects.iter().any(|project| !project.is_starting()) || !related_groups.is_empty();
+        if has_more {
+            items.push(LeftItem::StartingSeparator);
+        }
+    }
+
     for (project_index, project) in projects.iter().enumerate() {
-        if project.is_scratch() {
+        if project.is_starting() {
             continue;
         }
         let has_sessions = project_has_visible_sessions(sessions, &project.id, &related_group_ids);
@@ -1799,23 +1831,6 @@ pub(crate) fn build_left_items_with_delegations(
                     && !items.contains(&LeftItem::Delegation(delegation_index))
                 {
                     items.push(LeftItem::Delegation(delegation_index));
-                }
-            }
-        }
-    }
-
-    // Scratch sits below the projects that have agents and the multi-repo work
-    // section, but above the projects that have no agents.
-    if projects.iter().any(|project| project.is_scratch()) {
-        if !items.is_empty() {
-            items.push(LeftItem::ScratchSeparator);
-        }
-        items.push(LeftItem::ScratchHeader);
-        if !collapsed_projects.contains(SCRATCH_PROJECT_ID) {
-            for (session_index, session) in sessions.iter().enumerate() {
-                if session.is_scratch() && !session_in_related_section(session, &related_group_ids)
-                {
-                    items.push(LeftItem::Session(session_index));
                 }
             }
         }
@@ -2027,7 +2042,7 @@ pub(crate) fn related_group_label_for(sessions: &[AgentSession], group: &AgentGr
         && let Some(origin) = sessions.iter().find(|session| session.id == origin_id)
     {
         // A mission can span repositories, so its label is the origin agent's
-        // branch name rather than a project-scoped title. Scratch missions have
+        // branch name rather than a project-scoped title. Starting missions have
         // no repository branch and keep their title.
         return origin.mission_name();
     }
@@ -2134,7 +2149,7 @@ pub(crate) enum CreateAgentRequest {
         use_existing_branch: bool,
         pull_before_create: bool,
     },
-    Scratch {
+    Starting {
         project: Project,
         custom_name: Option<String>,
     },
@@ -2263,25 +2278,25 @@ pub(crate) struct DelegationIntegrationOutcome {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum ScratchConversionTarget {
+pub(crate) enum StartingConversionTarget {
     NewProject { destination: PathBuf },
     ExistingProject { project: Project },
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ScratchConversionRequest {
+pub(crate) struct StartingConversionRequest {
     pub(crate) session: AgentSession,
-    pub(crate) target: ScratchConversionTarget,
+    pub(crate) target: StartingConversionTarget,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ScratchConversionOutcome {
+pub(crate) struct StartingConversionOutcome {
     pub(crate) session: AgentSession,
     pub(crate) new_project: Option<Project>,
     pub(crate) status_message: String,
 }
 
-pub(crate) fn filtered_scratch_project_indices(projects: &[Project], filter: &str) -> Vec<usize> {
+pub(crate) fn filtered_starting_project_indices(projects: &[Project], filter: &str) -> Vec<usize> {
     let needle = filter.trim().to_lowercase();
     projects
         .iter()
@@ -2311,8 +2326,8 @@ pub(crate) enum WorkerEvent {
         delegation_id: String,
         result: std::result::Result<DelegationIntegrationOutcome, String>,
     },
-    ScratchConversionCompleted {
-        result: Box<std::result::Result<ScratchConversionOutcome, String>>,
+    StartingConversionCompleted {
+        result: Box<std::result::Result<StartingConversionOutcome, String>>,
     },
     AgentLaunchReady(Box<AgentLaunchReadyData>),
     AgentLaunchFailed(Box<AgentLaunchFailedData>),
@@ -2567,7 +2582,7 @@ impl App {
             &bindings,
             &session_store,
         )?;
-        projects.push(scratch_project(&paths, &config)?);
+        projects.push(starting_project(&paths, &config)?);
         let sessions = session_store.load_sessions()?;
         let archived_sessions = session_store
             .load_deleted_sessions()?
@@ -2660,7 +2675,7 @@ impl App {
             terminal_return_to_list: false,
             terminal_counter: 0,
             create_agent_in_flight: false,
-            scratch_conversion_in_flight: false,
+            starting_conversion_in_flight: false,
             agent_launches_in_flight: HashSet::new(),
             pulls_in_flight: HashSet::new(),
             rebases_in_flight: HashSet::new(),
@@ -3122,14 +3137,14 @@ impl App {
                     && !self.force_pushes_in_flight.contains(&session.id)
             }),
             Action::ForcePushToRemote => self.selected_session().is_some_and(|session| {
-                !session.is_scratch()
+                !session.is_starting()
                     && !self.rebases_in_flight.contains(&session.id)
                     && !self.force_pushes_in_flight.contains(&session.id)
             }),
-            Action::ConvertScratchToProject | Action::MoveScratchToProject => {
+            Action::PromoteStartingPoint | Action::AttachStartingPoint => {
                 self.selected_session()
-                    .is_some_and(|session| session.is_scratch())
-                    && !self.scratch_conversion_in_flight
+                    .is_some_and(|session| session.is_starting())
+                    && !self.starting_conversion_in_flight
             }
             Action::NextRelatedAgent => self
                 .selected_session()
@@ -3202,7 +3217,7 @@ impl App {
         self.config.projects = self
             .projects
             .iter()
-            .filter(|project| !project.is_scratch())
+            .filter(|project| !project.is_starting())
             .map(|project| runtime_project_to_config(project, &existing_projects))
             .collect();
         save_config(&self.paths.config_path, &self.config, &self.bindings)
@@ -3237,9 +3252,13 @@ impl App {
         let command = command.trim();
         match command {
             "new-agent" => self.create_agent_for_selected_project(),
-            "new-scratch-agent" => self.create_scratch_agent(),
-            "convert-scratch-to-project" => self.open_convert_scratch_to_project_prompt(),
-            "move-scratch-to-project" => self.open_move_scratch_to_project_prompt(),
+            "new-starting-agent" | "new-scratch-agent" => self.create_starting_agent(),
+            "promote-starting-point"
+            | "convert-starting-to-project"
+            | "convert-scratch-to-project" => self.open_convert_starting_to_project_prompt(),
+            "attach-starting-point" | "move-starting-to-project" | "move-scratch-to-project" => {
+                self.open_move_starting_to_project_prompt()
+            }
             "new-agent-from-pr" => self.open_new_agent_from_pr_prompt(),
             "new-agent-from-worktree" => self.create_agent_from_existing_worktree(),
             "fork-agent" => self.fork_selected_session(),
@@ -3484,7 +3503,7 @@ impl App {
             &self.bindings,
             &self.session_store,
         )?;
-        self.projects.push(scratch_project(&self.paths, &config)?);
+        self.projects.push(starting_project(&self.paths, &config)?);
         self.config = config;
 
         refresh_project_defaults(&mut self.projects, &self.config);
@@ -3699,7 +3718,7 @@ impl App {
             return;
         }
         // `selected_project` resolves the parent group for a selected session
-        // row as well as for project and scratch headers, so toggling works
+        // row as well as for project and starting headers, so toggling works
         // from anywhere inside a group.
         let Some(project_id) = self.selected_project().map(|project| project.id.clone()) else {
             return;
@@ -3723,7 +3742,7 @@ impl App {
         // session leaves the cursor on the parent header.
         if let Some(new_index) = self.left_items().iter().position(|item| match item {
             LeftItem::Project(pi) => self.projects[*pi].id == project_id,
-            LeftItem::ScratchHeader => project_id == SCRATCH_PROJECT_ID,
+            LeftItem::StartingHeader | LeftItem::StartingEmpty => project_id == STARTING_PROJECT_ID,
             _ => false,
         }) {
             self.selected_left = new_index;
@@ -3738,15 +3757,15 @@ impl App {
                     .iter()
                     .find(|project| project.id == session.project_id)
             }),
-            Some(LeftItem::ScratchHeader) => {
-                self.projects.iter().find(|project| project.is_scratch())
+            Some(LeftItem::StartingHeader) | Some(LeftItem::StartingEmpty) => {
+                self.projects.iter().find(|project| project.is_starting())
             }
             Some(LeftItem::EmptyProjectsSpacer)
             | Some(LeftItem::EmptyProjectsSeparator)
             | Some(LeftItem::Delegation(_))
             | Some(LeftItem::RelatedSeparator)
             | Some(LeftItem::RelatedGroupLabel(_))
-            | Some(LeftItem::ScratchSeparator) => None,
+            | Some(LeftItem::StartingSeparator) => None,
             None => None,
         }
     }
@@ -3782,27 +3801,68 @@ impl App {
 
     /// Whether the right files/diff pane is hidden for the current selection.
     ///
-    /// The user's global pane toggle always wins. In addition, scratch
+    /// The user's global pane toggle always wins. In addition, starting
     /// workspaces are not git repositories, so the diff pane is hidden by
     /// default (and can be opted back in via config for the info pane).
     pub(crate) fn right_pane_hidden(&self) -> bool {
         if self.right_hidden {
             return true;
         }
-        if !self.config.ui.hide_scratch_right_pane
+        if !self.config.ui.hide_starting_right_pane
             || !self
                 .selected_project()
-                .is_some_and(|project| project.is_scratch())
+                .is_some_and(|project| project.is_starting())
         {
             return false;
         }
-        // Keep the scratch pane hidden unless the mission rollup has PRs to
-        // show; then the right pane is the only place they can appear.
-        self.selected_pr_section_rows().is_empty()
+        // Keep the starting pane hidden until the mission has something to
+        // show: delegated children, pending delegations, or pull requests.
+        // Once it does, the right pane is the only place that content appears.
+        !self.selected_starting_mission_has_content()
+    }
+
+    /// Whether the selected starting mission has content worth showing in the
+    /// right pane: pull requests, delegated children, or pending delegations.
+    pub(crate) fn selected_starting_mission_has_content(&self) -> bool {
+        let Some(session) = self.selected_session() else {
+            return false;
+        };
+        if !session.is_starting() {
+            return false;
+        }
+        if !self.selected_pr_section_rows().is_empty() {
+            return true;
+        }
+        let group_ids = self.mission_group_ids_for(session);
+        self.delegations.iter().any(|delegation| {
+            delegation.parent_session_id == session.id || group_ids.contains(&delegation.group_id)
+        }) || self.sessions.iter().any(|other| {
+            other.id != session.id
+                && (other.parent_session_id.as_deref() == Some(session.id.as_str())
+                    || other
+                        .group_id
+                        .as_deref()
+                        .is_some_and(|id| group_ids.iter().any(|gid| gid == id)))
+        })
+    }
+
+    /// Group ids that belong to the mission rooted at `session`: its own group
+    /// plus every group whose origin is the session. The origin does not always
+    /// carry `group_id`, so both sources are needed.
+    pub(crate) fn mission_group_ids_for(&self, session: &AgentSession) -> Vec<String> {
+        let mut ids: Vec<String> = session.group_id.clone().into_iter().collect();
+        for group in &self.groups {
+            if group.origin_session_id.as_deref() == Some(session.id.as_str())
+                && !ids.iter().any(|id| id == &group.id)
+            {
+                ids.push(group.id.clone());
+            }
+        }
+        ids
     }
 
     /// Keeps pane focus valid when the right pane is hidden for the current
-    /// selection. Without this, a scratch agent selected by a background
+    /// selection. Without this, a starting agent selected by a background
     /// worker while the files pane was focused would leave keyboard input
     /// routed to a pane that is no longer visible.
     pub(crate) fn normalize_focus_for_hidden_right_pane(&mut self) {
@@ -3865,7 +3925,7 @@ impl App {
     fn reload_changed_files_with_status(&mut self, show_status: bool) {
         if self
             .selected_session()
-            .is_some_and(|session| session.is_scratch())
+            .is_some_and(|session| session.is_starting())
         {
             if let Ok(mut guard) = self.watched_worktree.lock() {
                 *guard = None;
@@ -4073,7 +4133,7 @@ impl App {
                 .title
                 .clone()
                 .unwrap_or_else(|| session.branch_name.clone());
-            let rename_branch = !session.is_scratch();
+            let rename_branch = !session.is_starting();
             self.input_target = InputTarget::None;
             self.fullscreen_overlay = FullscreenOverlay::None;
             self.prompt = PromptState::RenameSession {
@@ -4107,11 +4167,11 @@ impl App {
             return;
         }
 
-        let is_scratch = self
+        let is_starting = self
             .sessions
             .iter()
             .find(|s| s.id == session_id)
-            .is_some_and(|s| s.is_scratch());
+            .is_some_and(|s| s.is_starting());
 
         // Capture the previous title before mutating, in case we need to
         // revert on a failed branch rename.
@@ -4131,9 +4191,9 @@ impl App {
         }
         self.rebuild_left_items();
 
-        // Optionally rename the git branch in a background worker. Scratch
+        // Optionally rename the git branch in a background worker. Starting
         // agents have no branch; only their display title changes.
-        if rename_branch && !is_scratch {
+        if rename_branch && !is_starting {
             let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
                 return;
             };
@@ -4219,7 +4279,7 @@ impl App {
             *guard = self
                 .sessions
                 .iter()
-                .filter(|session| !session.is_scratch())
+                .filter(|session| !session.is_starting())
                 .map(|s| BranchSyncEntry {
                     session_id: s.id.clone(),
                     worktree_path: s.worktree_path.clone(),
@@ -4420,10 +4480,10 @@ pub(crate) fn load_projects(
     projects
 }
 
-/// Turn an agent name into a safe directory component for the scratch root.
-/// Slashes and other path separators are collapsed into dashes so a scratch
+/// Turn an agent name into a safe directory component for the starting root.
+/// Slashes and other path separators are collapsed into dashes so a starting
 /// agent can never escape its workspace directory.
-pub(crate) fn scratch_workspace_dir_name(requested: &str) -> String {
+pub(crate) fn starting_workspace_dir_name(requested: &str) -> String {
     let mut name = String::new();
     for ch in requested.chars() {
         if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
@@ -4434,26 +4494,26 @@ pub(crate) fn scratch_workspace_dir_name(requested: &str) -> String {
     }
     let trimmed = name.trim_matches(['-', '_']);
     if trimmed.is_empty() {
-        "scratch".to_string()
+        "starting".to_string()
     } else {
         trimmed.to_string()
     }
 }
 
-/// Pick the default destination shown when converting a scratch agent into a
+/// Pick the default destination shown when converting a starting agent into a
 /// new project. Prefers `~/<sanitized label>` and adds a numeric suffix when
 /// that path already exists or is registered as a project, so the prompt opens
 /// with a usable default instead of an error the user only discovers after
 /// pressing Enter.
-pub(crate) fn default_scratch_project_destination(
+pub(crate) fn default_starting_project_destination(
     home: &Path,
     label: &str,
     projects: &[Project],
 ) -> PathBuf {
-    let base = scratch_workspace_dir_name(label);
+    let base = starting_workspace_dir_name(label);
     let registered = projects
         .iter()
-        .filter(|project| !project.is_scratch())
+        .filter(|project| !project.is_starting())
         .map(|project| PathBuf::from(&project.path))
         .collect::<Vec<_>>();
     for attempt in 1..=999u16 {
@@ -4477,20 +4537,20 @@ pub(crate) fn default_scratch_project_destination(
     home.join(base)
 }
 
-/// Build the built-in scratch workspace. It is added to the runtime project
+/// Build the built-in starting folder. It is added to the runtime project
 /// list on boot and config reload, but intentionally omitted from every
 /// config/SQLite project write.
-pub(crate) fn scratch_project(paths: &YvoPaths, config: &Config) -> Result<Project> {
-    let root = paths.scratch_root();
+pub(crate) fn starting_project(paths: &YvoPaths, config: &Config) -> Result<Project> {
+    let root = paths.starting_root();
     std::fs::create_dir_all(&root).map_err(|err| {
         anyhow::anyhow!(
-            "failed to create scratch workspace directory {}: {err}",
+            "failed to create starting folder directory {}: {err}",
             root.display()
         )
     })?;
     Ok(Project {
-        id: SCRATCH_PROJECT_ID.to_string(),
-        name: SCRATCH_PROJECT_NAME.to_string(),
+        id: STARTING_PROJECT_ID.to_string(),
+        name: STARTING_PROJECT_NAME.to_string(),
         path: root.to_string_lossy().to_string(),
         explicit_default_provider: None,
         default_provider: config.default_provider(),
@@ -4514,7 +4574,7 @@ pub(crate) fn persist_runtime_projects_to_config_and_store(
     let existing_projects = config.projects.clone();
     let stored_project_configs = projects
         .iter()
-        .filter(|project| !project.is_scratch())
+        .filter(|project| !project.is_starting())
         .map(|project| runtime_project_to_config(project, &existing_projects))
         .collect::<Vec<_>>();
     let config_project_configs = stored_project_configs
@@ -4611,9 +4671,9 @@ pub(crate) fn sync_config_projects_with_store(
 
 fn validate_project_records(source: &str, projects: &[crate::config::ProjectConfig]) -> Result<()> {
     for (index, project) in projects.iter().enumerate() {
-        if project.id == SCRATCH_PROJECT_ID {
+        if project.id == STARTING_PROJECT_ID {
             anyhow::bail!(
-                "Project sync conflict in {source}: project id \"{SCRATCH_PROJECT_ID}\" is reserved for the built-in scratch workspace. Choose a different id in config.toml."
+                "Project sync conflict in {source}: project id \"{STARTING_PROJECT_ID}\" is reserved for the built-in starting folder. Choose a different id in config.toml."
             );
         }
         for other in projects.iter().skip(index + 1) {
@@ -5019,51 +5079,69 @@ mod tests {
         );
     }
 
-    fn test_scratch_project() -> Project {
-        let mut project = test_project(SCRATCH_PROJECT_ID);
-        project.name = SCRATCH_PROJECT_NAME.to_string();
-        project.path = "/tmp/yvo-scratch".to_string();
+    fn test_starting_project() -> Project {
+        let mut project = test_project(STARTING_PROJECT_ID);
+        project.name = STARTING_PROJECT_NAME.to_string();
+        project.path = "/tmp/yvo-starting".to_string();
         project.current_branch = String::new();
         project.leading_branch = None;
         project
     }
 
     #[test]
-    fn default_scratch_project_destination_skips_existing_paths_and_projects() {
+    fn default_starting_project_destination_skips_existing_paths_and_projects() {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let home = dir.path();
         std::fs::create_dir_all(home.join("demo")).expect("existing destination");
 
         let mut registered = test_project("project-1");
         registered.path = home.join("demo-2").to_string_lossy().to_string();
-        let projects = vec![registered, test_scratch_project()];
+        let projects = vec![registered, test_starting_project()];
 
         assert_eq!(
-            default_scratch_project_destination(home, "demo", &projects),
+            default_starting_project_destination(home, "demo", &projects),
             home.join("demo-3")
         );
         assert_eq!(
-            default_scratch_project_destination(home, "Other Agent", &projects),
+            default_starting_project_destination(home, "Other Agent", &projects),
             home.join("Other-Agent")
         );
         assert_eq!(
-            default_scratch_project_destination(home, "!!!", &projects),
-            home.join("scratch")
+            default_starting_project_destination(home, "!!!", &projects),
+            home.join("starting")
         );
     }
 
     #[test]
-    fn build_left_items_places_scratch_above_empty_projects() {
-        let projects = vec![test_project("project-1"), test_scratch_project()];
-        let sessions = vec![test_session("scratch-session", SCRATCH_PROJECT_ID, 0)];
+    fn build_left_items_shows_a_create_row_when_starting_is_empty() {
+        let projects = vec![test_project("project-1"), test_starting_project()];
+
+        let items = build_left_items(&projects, &[], &[], &HashSet::new(), 5);
+
+        assert_eq!(
+            items,
+            vec![
+                LeftItem::StartingHeader,
+                LeftItem::StartingEmpty,
+                LeftItem::StartingSeparator,
+                LeftItem::Project(0),
+            ]
+        );
+    }
+
+    #[test]
+    fn build_left_items_places_starting_above_empty_projects() {
+        let projects = vec![test_project("project-1"), test_starting_project()];
+        let sessions = vec![test_session("starting-session", STARTING_PROJECT_ID, 0)];
 
         let items = build_left_items(&projects, &sessions, &[], &HashSet::new(), 1);
 
         assert_eq!(
             items,
             vec![
-                LeftItem::ScratchHeader,
+                LeftItem::StartingHeader,
                 LeftItem::Session(0),
+                LeftItem::StartingSeparator,
                 LeftItem::EmptyProjectsSpacer,
                 LeftItem::EmptyProjectsSeparator,
                 LeftItem::Project(0),
@@ -5271,18 +5349,18 @@ mod tests {
     }
 
     #[test]
-    fn build_left_items_orders_projects_multi_repo_scratch_and_empty_projects() {
+    fn build_left_items_orders_starting_projects_multi_repo_and_empty_projects() {
         let projects = vec![
             test_project("alpha"),
             test_project("beta"),
             test_project("gamma"),
-            test_scratch_project(),
+            test_starting_project(),
         ];
         let mut sessions = vec![
             test_session("plain", "alpha", 0),
             test_session("origin", "beta", -1),
             test_session("child", "alpha", -2),
-            test_session("scratch-session", SCRATCH_PROJECT_ID, -3),
+            test_session("starting-session", STARTING_PROJECT_ID, -3),
         ];
         let mut group = AgentGroup::new("origin".to_string(), Some("origin".to_string()));
         group.id = "group-1".to_string();
@@ -5301,40 +5379,40 @@ mod tests {
         assert_eq!(
             items,
             vec![
+                LeftItem::StartingHeader,
+                LeftItem::Session(3),
+                LeftItem::StartingSeparator,
                 LeftItem::Project(0),
                 LeftItem::Session(0),
                 LeftItem::RelatedSeparator,
                 LeftItem::Session(1),
                 LeftItem::Session(2),
-                LeftItem::ScratchSeparator,
-                LeftItem::ScratchHeader,
-                LeftItem::Session(3),
                 LeftItem::EmptyProjectsSpacer,
                 LeftItem::EmptyProjectsSeparator,
                 LeftItem::Project(1),
                 LeftItem::Project(2),
             ],
-            "projects with agents come first, then multi-repo work, then scratch, then projects with no agents"
+            "Starting Point comes first, then projects with agents, then multi-repo work, then projects with no agents"
         );
     }
 
     #[test]
-    fn build_left_items_shows_empty_scratch_group_and_respects_collapse() {
-        let projects = vec![test_project("project-1"), test_scratch_project()];
-        let sessions = vec![test_session("scratch-session", SCRATCH_PROJECT_ID, 0)];
+    fn build_left_items_shows_empty_starting_group_and_respects_collapse() {
+        let projects = vec![test_project("project-1"), test_starting_project()];
+        let sessions = vec![test_session("starting-session", STARTING_PROJECT_ID, 0)];
 
         let expanded = build_left_items(&projects, &sessions, &[], &HashSet::new(), 1);
-        assert!(expanded.contains(&LeftItem::ScratchHeader));
+        assert!(expanded.contains(&LeftItem::StartingHeader));
         assert!(expanded.contains(&LeftItem::Session(0)));
 
         let mut collapsed = HashSet::new();
-        collapsed.insert(SCRATCH_PROJECT_ID.to_string());
+        collapsed.insert(STARTING_PROJECT_ID.to_string());
         let collapsed_items = build_left_items(&projects, &sessions, &[], &collapsed, 1);
-        assert!(collapsed_items.contains(&LeftItem::ScratchHeader));
+        assert!(collapsed_items.contains(&LeftItem::StartingHeader));
         assert!(!collapsed_items.contains(&LeftItem::Session(0)));
 
         let empty_items = build_left_items(&projects, &[], &[], &HashSet::new(), 1);
-        assert!(empty_items.contains(&LeftItem::ScratchHeader));
+        assert!(empty_items.contains(&LeftItem::StartingHeader));
     }
 
     #[test]
@@ -5501,7 +5579,7 @@ mod tests {
     }
 
     #[test]
-    fn orchestrator_labels_use_the_branch_except_for_scratch_missions() {
+    fn orchestrator_labels_use_the_branch_except_for_starting_missions() {
         let mut session = test_session("frontend-orchestrator", "frontend", 0);
         session.role = crate::model::AgentRole::Orchestrator;
         session.branch_name = "add-address-field".to_string();
@@ -5510,7 +5588,7 @@ mod tests {
         assert_eq!(session.display_name(), "add-address-field");
         assert_eq!(session.mission_name(), "add-address-field");
 
-        session.project_id = SCRATCH_PROJECT_ID.to_string();
+        session.project_id = STARTING_PROJECT_ID.to_string();
         assert_eq!(session.display_name(), "Address form work");
         assert_eq!(session.mission_name(), "Address form work");
     }

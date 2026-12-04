@@ -339,7 +339,8 @@ fn default_true() -> bool {
 pub struct UiConfig {
     pub left_width_pct: u16,
     pub right_width_pct: u16,
-    pub hide_scratch_right_pane: bool,
+    #[serde(alias = "hide_scratch_right_pane")]
+    pub hide_starting_right_pane: bool,
     pub terminal_pane_height_pct: u16,
     pub empty_project_separator_min_projects: u16,
     pub staged_pane_height_pct: u16,
@@ -383,7 +384,7 @@ impl Default for Config {
             ui: UiConfig {
                 left_width_pct: 20,
                 right_width_pct: 23,
-                hide_scratch_right_pane: true,
+                hide_starting_right_pane: true,
                 terminal_pane_height_pct: 35,
                 empty_project_separator_min_projects: 5,
                 staged_pane_height_pct: 50,
@@ -610,7 +611,7 @@ impl Default for UiConfig {
         Self {
             left_width_pct: 17,
             right_width_pct: 19,
-            hide_scratch_right_pane: true,
+            hide_starting_right_pane: true,
             terminal_pane_height_pct: 35,
             empty_project_separator_min_projects: 5,
             staged_pane_height_pct: 50,
@@ -731,11 +732,11 @@ impl YvoPaths {
         Ok(())
     }
 
-    /// Root directory for scratch agents that are not attached to a project.
-    /// Scratch workspaces live under the yvo data directory and are runtime
-    /// state, not project configuration.
-    pub fn scratch_root(&self) -> PathBuf {
-        self.root.join("scratch")
+    /// Root directory for starting agents that are not attached to a project.
+    /// Starting folders live under the yvo data directory and are runtime state,
+    /// not project configuration.
+    pub fn starting_root(&self) -> PathBuf {
+        self.root.join("starting")
     }
 }
 
@@ -810,15 +811,26 @@ struct DeprecatedConfigKeyRule {
     action: DeprecatedConfigKeyAction,
 }
 
-const DEPRECATED_CONFIG_KEYS: &[DeprecatedConfigKeyRule] = &[DeprecatedConfigKeyRule {
-    old: DeprecatedConfigKey {
-        section: "defaults",
-        key: "prompt_for_name",
+const DEPRECATED_CONFIG_KEYS: &[DeprecatedConfigKeyRule] = &[
+    DeprecatedConfigKeyRule {
+        old: DeprecatedConfigKey {
+            section: "defaults",
+            key: "prompt_for_name",
+        },
+        action: DeprecatedConfigKeyAction::Replace {
+            migrate: migrate_prompt_for_name,
+        },
     },
-    action: DeprecatedConfigKeyAction::Replace {
-        migrate: migrate_prompt_for_name,
+    DeprecatedConfigKeyRule {
+        old: DeprecatedConfigKey {
+            section: "ui",
+            key: "hide_scratch_right_pane",
+        },
+        action: DeprecatedConfigKeyAction::Replace {
+            migrate: migrate_hide_scratch_right_pane,
+        },
     },
-}];
+];
 
 fn apply_config_deprecations(doc: &mut DocumentMut) -> Result<bool> {
     apply_config_deprecations_with(doc, DEPRECATED_CONFIG_KEYS)
@@ -868,6 +880,26 @@ fn migrate_prompt_for_name(
     let table = ensure_table(doc, "defaults");
     if !table.contains_key("enable_randomized_pet_name_by_default") {
         table["enable_randomized_pet_name_by_default"] = toml_edit::value(!prompt_for_name);
+    }
+    Ok(())
+}
+
+fn migrate_hide_scratch_right_pane(
+    doc: &mut DocumentMut,
+    old: DeprecatedConfigKey,
+    old_item: Item,
+) -> Result<()> {
+    let Some(hide_pane) = old_item.as_value().and_then(Value::as_bool) else {
+        bail!(
+            "unsupported config key [{}.{}]: expected a boolean value",
+            old.section,
+            old.key
+        );
+    };
+
+    let table = ensure_table(doc, "ui");
+    if !table.contains_key("hide_starting_right_pane") {
+        table["hide_starting_right_pane"] = toml_edit::value(hide_pane);
     }
     Ok(())
 }
@@ -1396,15 +1428,14 @@ fn config_schema(generate_commit_key: &str) -> Vec<ConfigEntry> {
             value_fn: |c| FieldValue::U16(c.ui.right_width_pct),
         },
         ConfigEntry::Field {
-            key: "hide_scratch_right_pane",
+            key: "hide_starting_right_pane",
             comment: Some(CommentSource::Static(
-                "# Hide the right files/diff pane while a scratch agent is selected.\n\
-                 # Scratch agents are not attached to a git repository, so there are no\n\
-                 # diffs to show. Set to false to show a workspace info pane instead. A\n\
-                 # scratch orchestrator still shows its mission's pull requests above\n\
-                 # that pane when any are linked.",
+                "# Hide the right files/diff pane while a starting agent is selected.\n\
+                 # Starting agents are not attached to a git repository, so there are no\n\
+                 # diffs to show. Set to false to always show the Starting Point mission\n\
+                 # pane, even before the mission has delegated work or pull requests.",
             )),
-            value_fn: |c| FieldValue::Bool(c.ui.hide_scratch_right_pane),
+            value_fn: |c| FieldValue::Bool(c.ui.hide_starting_right_pane),
         },
         ConfigEntry::Field {
             key: "terminal_pane_height_pct",
@@ -1822,8 +1853,8 @@ pub fn save_config(
     patch_table_bool(
         &mut doc,
         "ui",
-        "hide_scratch_right_pane",
-        config.ui.hide_scratch_right_pane,
+        "hide_starting_right_pane",
+        config.ui.hide_starting_right_pane,
     );
     patch_table_u16(
         &mut doc,
@@ -3389,7 +3420,7 @@ mod tests {
         assert!(rendered.contains("[ui]"));
         assert!(rendered.contains("agent_scrollback_lines = 10000"));
         assert!(rendered.contains("base_branch_fetch_interval = 300"));
-        assert!(rendered.contains("hide_scratch_right_pane = true"));
+        assert!(rendered.contains("hide_starting_right_pane = true"));
         assert!(rendered.contains("empty_project_separator_min_projects = 5"));
         assert!(rendered.contains("auto_reopen_agents = false"));
         assert!(rendered.contains("deleted_agent_retention_days = 30"));
@@ -3637,16 +3668,16 @@ name = "test"
     }
 
     #[test]
-    fn hide_scratch_right_pane_round_trips() {
+    fn hide_starting_right_pane_round_trips() {
         let mut config = Config::default();
-        config.ui.hide_scratch_right_pane = false;
+        config.ui.hide_starting_right_pane = false;
         let rendered = render_config_default(&config);
         let parsed: Config = toml::from_str(&rendered).expect("config should parse");
-        assert!(!parsed.ui.hide_scratch_right_pane);
+        assert!(!parsed.ui.hide_starting_right_pane);
     }
 
     #[test]
-    fn old_config_missing_hide_scratch_right_pane_defaults_to_hidden() {
+    fn old_config_missing_hide_starting_right_pane_defaults_to_hidden() {
         let toml_str = r#"
 [ui]
 left_width_pct = 20
@@ -3654,7 +3685,17 @@ right_width_pct = 23
 terminal_pane_height_pct = 35
 "#;
         let parsed: Config = toml::from_str(toml_str).expect("should parse");
-        assert!(parsed.ui.hide_scratch_right_pane);
+        assert!(parsed.ui.hide_starting_right_pane);
+    }
+
+    #[test]
+    fn old_hide_scratch_right_pane_key_still_parses() {
+        let toml_str = r#"
+[ui]
+hide_scratch_right_pane = false
+"#;
+        let parsed: Config = toml::from_str(toml_str).expect("legacy key should parse");
+        assert!(!parsed.ui.hide_starting_right_pane);
     }
 
     #[test]
@@ -3949,6 +3990,27 @@ obsolete = true
 
         assert!(changed);
         assert!(!doc["defaults"].as_table().unwrap().contains_key("obsolete"));
+    }
+
+    #[test]
+    fn config_deprecation_renames_hide_scratch_right_pane() {
+        let mut doc: DocumentMut = r#"
+[ui]
+hide_scratch_right_pane = false
+"#
+        .parse()
+        .expect("parse doc");
+
+        let changed = apply_config_deprecations(&mut doc).expect("rename");
+
+        assert!(changed);
+        let ui = doc["ui"].as_table().expect("ui table");
+        assert!(!ui.contains_key("hide_scratch_right_pane"));
+        assert_eq!(
+            ui["hide_starting_right_pane"].as_bool(),
+            Some(false),
+            "the value should be preserved under the new key"
+        );
     }
 
     #[test]

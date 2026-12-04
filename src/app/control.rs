@@ -2158,6 +2158,13 @@ pub(crate) fn orchestrator_contract_prompt() -> String {
         .to_string()
 }
 
+/// Contract for a Starting Point orchestrator. It has no repository of its own,
+/// so the prompt explains how to inspect and where to delegate.
+pub(crate) fn starting_orchestrator_contract_prompt() -> String {
+    "You are the orchestrator for this Starting Point mission. This agent has no git repository: do not edit, format, stage, commit, or merge files in this starting folder. Inspect registered projects and arbitrary checkouts read-only when diagnosing the system, and keep the mission plan in the starting folder so it survives a resume. Decompose the task, write self-contained briefs, and delegate every code change with \"$YVO_BIN\" agent delegate --project <id> or --repo <path>. Wait for results, review child diffs and pull requests, and report integration recommendations to the user. If a child is blocked, answer it. If integration requires a human, ask the user instead of editing a child worktree. When the work finds a home, tell the user which project should own it."
+        .to_string()
+}
+
 /// Environment variables injected into agent PTYs so the `yvo` CLI can talk
 /// back to the running TUI.
 pub(crate) fn agent_control_env(paths: &YvoPaths, session: &AgentSession) -> Vec<(String, String)> {

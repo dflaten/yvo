@@ -562,7 +562,7 @@ flat related-agent listing; it returns the subtree as well.
    `yvo`'s data directory. If the repo is not registered, require
    `[agent_control] allow_unregistered_repos = true`.
 3. Else use the source session's project for `--same-repo`.
-4. Reject Scratch as a target; Scratch has no git worktree.
+4. Reject Starting Point as a target; it has no git worktree.
 5. Validate git repo, project path exists, provider exists, and policy allows
    same-repo/cross-repo work.
 6. A configurable `allowed_repo_roots` allowlist is deferred. When added, it
@@ -616,7 +616,7 @@ touching the parent:
 4. `git write-tree`; if the tree equals `HEAD`'s tree, use `HEAD` as the
    baseline instead of creating an empty commit.
 5. Otherwise `git commit-tree` with a neutral `yvo <yvo@localhost>` identity
-   passed via `-c user.name` / `-c user.email`, matching the existing scratch
+   passed via `-c user.name` / `-c user.email`, matching the existing starting
    init path. A machine with no git identity must not break snapshot creation.
 6. Create the child worktree branch at that baseline commit.
 
@@ -714,7 +714,7 @@ create_agent_in_flight: bool
 Before queueing:
 
 - source session exists (or a user invocation supplies `--source`);
-- source and target are not Scratch as a target;
+- source and target are not Starting Point as a target;
 - same-repo and cross-repo delegation are allowed by config;
 - `depth = source_delegation.depth + 1` (or 1 for a non-delegated source) is
   within `max_depth`; a missing or cyclic parent chain is treated as depth 0

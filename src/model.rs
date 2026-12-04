@@ -161,13 +161,13 @@ pub struct PrStackEdge {
     pub source: PrRelationSource,
 }
 
-/// Reserved project id for the built-in scratch workspace. Scratch agents are
-/// stored in SQLite like any other agent but are never written to
+/// Reserved project id for the built-in Starting Point workspace. Starting
+/// agents are stored in SQLite like any other agent but are never written to
 /// `config.toml`, so the workspace stays runtime-only state.
-pub const SCRATCH_PROJECT_ID: &str = "__yvo_scratch__";
+pub const STARTING_PROJECT_ID: &str = "__yvo_starting__";
 
-/// Display name for the built-in scratch workspace.
-pub const SCRATCH_PROJECT_NAME: &str = "Scratch";
+/// Display name for the built-in Starting Point workspace.
+pub const STARTING_PROJECT_NAME: &str = "Starting Point";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderKind(String);
@@ -203,9 +203,10 @@ pub struct Project {
 }
 
 impl Project {
-    /// Whether this is the built-in scratch workspace rather than a user project.
-    pub fn is_scratch(&self) -> bool {
-        self.id == SCRATCH_PROJECT_ID
+    /// Whether this is the built-in Starting Point workspace rather than a user
+    /// project.
+    pub fn is_starting(&self) -> bool {
+        self.id == STARTING_PROJECT_ID
     }
 }
 
@@ -344,18 +345,18 @@ pub struct AgentSession {
 }
 
 impl AgentSession {
-    /// Whether this agent runs in the built-in scratch workspace instead of a
-    /// project worktree.
-    pub fn is_scratch(&self) -> bool {
-        self.project_id == SCRATCH_PROJECT_ID
+    /// Whether this agent runs in the built-in Starting Point workspace instead
+    /// of a project worktree.
+    pub fn is_starting(&self) -> bool {
+        self.project_id == STARTING_PROJECT_ID
     }
 
     /// Human-facing name for an agent row or status message.
     ///
     /// Orchestrators span repositories and use their branch (agent) name. A
-    /// scratch orchestrator has no repository branch, so it keeps its title.
+    /// starting orchestrator has no repository branch, so it keeps its title.
     pub fn display_name(&self) -> String {
-        if self.role.is_orchestrator() && !self.is_scratch() {
+        if self.role.is_orchestrator() && !self.is_starting() {
             self.branch_name.clone()
         } else {
             self.title
@@ -367,9 +368,9 @@ impl AgentSession {
     /// Label for a mission root and its Orchestrated work heading.
     ///
     /// Repository missions use the branch name so the label stays repo-neutral.
-    /// A scratch mission has no repository branch and keeps its title.
+    /// A starting mission has no repository branch and keeps its title.
     pub fn mission_name(&self) -> String {
-        if self.is_scratch() {
+        if self.is_starting() {
             self.title
                 .clone()
                 .unwrap_or_else(|| self.branch_name.clone())

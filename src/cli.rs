@@ -75,7 +75,7 @@ Subcommands:
   yvo config diff          Show settings that differ from defaults (summary)
   yvo config diff --raw    Show a unified diff against the default config
   yvo config reset         Remove config and logs (keeps agents and worktrees)
-  yvo config reset --all   Full factory reset: remove config, logs, sessions, worktrees, and scratch workspaces
+  yvo config reset --all   Full factory reset: remove config, logs, sessions, worktrees, and starting folders
   yvo config regenerate    Preview a fresh default config (shows diff)
   yvo config regenerate --yes
                            Overwrite the config file with fresh defaults
@@ -331,9 +331,9 @@ fn diff_summary_changes(current: &Config) -> Vec<String> {
     );
     diff_bool(
         &mut changes,
-        "ui.hide_scratch_right_pane",
-        defaults.ui.hide_scratch_right_pane,
-        current.ui.hide_scratch_right_pane,
+        "ui.hide_starting_right_pane",
+        defaults.ui.hide_starting_right_pane,
+        current.ui.hide_starting_right_pane,
     );
     diff_u16(
         &mut changes,
@@ -543,7 +543,7 @@ fn run_migrate(paths: &YvoPaths, yes: bool) -> Result<()> {
         println!();
         println!("The migration will:");
         println!(
-            "  - move config.toml, sessions.sqlite3, worktrees/, and scratch/ into the yvo directory"
+            "  - move config.toml, sessions.sqlite3, worktrees/, and starting/ into the yvo directory"
         );
         println!("  - rename dux.log, dux.lock, and dux.sock to their yvo names");
         println!("  - rewrite stored project and worktree paths in sessions.sqlite3");
@@ -558,11 +558,11 @@ fn run_migrate(paths: &YvoPaths, yes: bool) -> Result<()> {
     let summary = crate::migrate::execute(plan)?;
     println!("Moved legacy data to {}", new_root.display());
     println!(
-        "Rewrote {} session path(s), {} delegation path(s), {} project path(s), and {} scratch row(s).",
+        "Rewrote {} session path(s), {} delegation path(s), {} project path(s), and {} starting row(s).",
         summary.session_paths,
         summary.delegation_paths,
         summary.project_paths,
-        summary.scratch_rows
+        summary.starting_rows
     );
     if summary.config_updated {
         println!("Updated config.toml settings and comments.");
@@ -744,15 +744,15 @@ fn reset_agent_data(paths: &YvoPaths) -> Result<()> {
     }
 
     remove_dir_with_message(&paths.worktrees_root)?;
-    remove_dir_with_message(&paths.scratch_root())?;
+    remove_dir_with_message(&paths.starting_root())?;
     remove_file_with_message(&paths.sessions_db_path)?;
     Ok(())
 }
 
 fn remove_session_worktree(paths: &YvoPaths, session: &crate::model::AgentSession) {
-    // Scratch workspaces are removed wholesale with the scratch root below;
+    // Starting folders are removed wholesale with the starting root below;
     // they have no git worktree or branch to detach first.
-    if session.is_scratch() {
+    if session.is_starting() {
         return;
     }
     let worktree = Path::new(&session.worktree_path);
@@ -2246,15 +2246,15 @@ mod tests {
     }
 
     #[test]
-    fn reset_all_removes_scratch_workspaces() {
+    fn reset_all_removes_starting_workspaces() {
         let harness = ResetHarness::new();
-        let scratch = harness.paths.scratch_root().join("ad-hoc");
-        fs::create_dir_all(&scratch).expect("scratch workspace");
-        fs::write(scratch.join("note.txt"), "scratch\n").expect("scratch file");
+        let starting = harness.paths.starting_root().join("ad-hoc");
+        fs::create_dir_all(&starting).expect("starting workspace");
+        fs::write(starting.join("note.txt"), "starting\n").expect("starting file");
 
         run_reset(&harness.paths, true).expect("reset");
 
-        assert!(!scratch.exists());
+        assert!(!starting.exists());
         assert!(!harness.paths.root.exists());
     }
 

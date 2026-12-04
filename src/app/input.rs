@@ -1680,7 +1680,7 @@ impl App {
         if let Some(action) = self.bindings.lookup(&key, BindingScope::Files) {
             if self
                 .selected_session()
-                .is_some_and(|session| session.is_scratch())
+                .is_some_and(|session| session.is_starting())
                 && matches!(
                     action,
                     Action::StageUnstage
@@ -1693,7 +1693,7 @@ impl App {
                 )
             {
                 self.set_error(
-                    "Scratch agents are not attached to a git repository. Convert this agent to a project to stage, commit, push, or pull.",
+                    "Starting agents are not attached to a git repository. Convert this agent to a project to stage, commit, push, or pull.",
                 );
                 return Ok(());
             }
@@ -2318,9 +2318,9 @@ impl App {
             self.set_error("Select a session first.");
             return Ok(());
         };
-        if session.is_scratch() {
+        if session.is_starting() {
             self.set_error(
-                "Scratch agents are not attached to a git repository. Convert this agent to a project before pushing.",
+                "Starting agents are not attached to a git repository. Convert this agent to a project before pushing.",
             );
             return Ok(());
         }
@@ -2361,9 +2361,9 @@ impl App {
             self.set_error("Select an agent session before force-pushing.");
             return Ok(());
         };
-        if session.is_scratch() {
+        if session.is_starting() {
             self.set_error(
-                "Scratch agents are not attached to a git repository, so there is nothing to force-push.",
+                "Starting agents are not attached to a git repository, so there is nothing to force-push.",
             );
             return Ok(());
         }
@@ -2451,9 +2451,9 @@ impl App {
             self.set_error("Select a session first.");
             return Ok(());
         };
-        if session.is_scratch() {
+        if session.is_starting() {
             self.set_error(
-                "Scratch agents are not attached to a git repository. Convert this agent to a project before pulling.",
+                "Starting agents are not attached to a git repository. Convert this agent to a project before pulling.",
             );
             return Ok(());
         }
@@ -2471,9 +2471,9 @@ impl App {
             self.set_error("Select an agent session before rebasing.");
             return;
         };
-        if session.is_scratch() {
+        if session.is_starting() {
             self.set_error(
-                "Scratch agents are not attached to a git repository, so there is nothing to rebase.",
+                "Starting agents are not attached to a git repository, so there is nothing to rebase.",
             );
             return;
         }
@@ -4648,8 +4648,8 @@ impl App {
                                 project.name
                             )
                         }
-                        CreateAgentRequest::Scratch { project, .. } => {
-                            format!("Creating scratch agent \"{name}\" in {}...", project.path)
+                        CreateAgentRequest::Starting { project, .. } => {
+                            format!("Creating starting agent \"{name}\" in {}...", project.path)
                         }
                         CreateAgentRequest::ForkSession { source_label, .. } => {
                             format!(
@@ -4710,7 +4710,7 @@ impl App {
             return Ok(false);
         }
 
-        if matches!(self.prompt, PromptState::ConvertScratchToProject { .. }) {
+        if matches!(self.prompt, PromptState::PromoteStartingPoint { .. }) {
             let is_plain_char = matches!(key.code, KeyCode::Char(_))
                 && !key.modifiers.contains(KeyModifiers::CONTROL);
             let action = if is_plain_char {
@@ -4721,10 +4721,10 @@ impl App {
             match action {
                 Some(Action::CloseOverlay) => self.prompt = PromptState::None,
                 Some(Action::Confirm) => {
-                    self.apply_convert_scratch_to_project_prompt()?;
+                    self.apply_convert_starting_to_project_prompt()?;
                 }
                 _ => {
-                    if let PromptState::ConvertScratchToProject { input, .. } = &mut self.prompt {
+                    if let PromptState::PromoteStartingPoint { input, .. } = &mut self.prompt {
                         input.handle_key(key);
                     }
                 }
@@ -4732,7 +4732,7 @@ impl App {
             return Ok(false);
         }
 
-        if matches!(self.prompt, PromptState::PickScratchProject { .. }) {
+        if matches!(self.prompt, PromptState::PickStartingProject { .. }) {
             let is_plain_char = matches!(key.code, KeyCode::Char(_))
                 && !key.modifiers.contains(KeyModifiers::CONTROL);
             let action = if is_plain_char {
@@ -4743,31 +4743,31 @@ impl App {
             match action {
                 Some(Action::CloseOverlay) => self.prompt = PromptState::None,
                 Some(Action::MoveDown) => {
-                    if let PromptState::PickScratchProject {
+                    if let PromptState::PickStartingProject {
                         projects,
                         selected,
                         filter,
                         ..
                     } = &mut self.prompt
                     {
-                        let count = filtered_scratch_project_indices(projects, &filter.text).len();
+                        let count = filtered_starting_project_indices(projects, &filter.text).len();
                         if *selected + 1 < count {
                             *selected += 1;
                         }
                     }
                 }
                 Some(Action::MoveUp) => {
-                    if let PromptState::PickScratchProject { selected, .. } = &mut self.prompt
+                    if let PromptState::PickStartingProject { selected, .. } = &mut self.prompt
                         && *selected > 0
                     {
                         *selected -= 1;
                     }
                 }
                 Some(Action::Confirm) => {
-                    self.apply_move_scratch_to_project_prompt()?;
+                    self.apply_move_starting_to_project_prompt()?;
                 }
                 _ => {
-                    if let PromptState::PickScratchProject {
+                    if let PromptState::PickStartingProject {
                         filter, selected, ..
                     } = &mut self.prompt
                         && filter.handle_key(key)
@@ -6416,7 +6416,7 @@ impl App {
             | CreateAgentRequest::ExistingManagedWorktree { .. }
             | CreateAgentRequest::ForkExternalWorktree { .. }
             | CreateAgentRequest::SplitOut { .. }
-            | CreateAgentRequest::Scratch { .. } => unreachable!(),
+            | CreateAgentRequest::Starting { .. } => unreachable!(),
         };
         if let Err(e) = self.dispatch_create_agent_request_with_role(request, msg, role) {
             self.set_error(format!("{e:#}"));
@@ -6458,18 +6458,29 @@ impl App {
     }
 
     fn focus_next_name_new_agent_control(&mut self, forward: bool) {
-        if let PromptState::NameNewAgent { focus, .. } = &mut self.prompt {
-            *focus = match (*focus, forward) {
-                (NameNewAgentFocus::Input, true) => NameNewAgentFocus::OrchestratorCheckbox,
-                (NameNewAgentFocus::OrchestratorCheckbox, true) => {
-                    NameNewAgentFocus::RandomizedNameCheckbox
+        if let PromptState::NameNewAgent { request, focus, .. } = &mut self.prompt {
+            let show_orchestrator = !matches!(request, CreateAgentRequest::Starting { .. });
+            *focus = if show_orchestrator {
+                match (*focus, forward) {
+                    (NameNewAgentFocus::Input, true) => NameNewAgentFocus::OrchestratorCheckbox,
+                    (NameNewAgentFocus::OrchestratorCheckbox, true) => {
+                        NameNewAgentFocus::RandomizedNameCheckbox
+                    }
+                    (NameNewAgentFocus::RandomizedNameCheckbox, true) => NameNewAgentFocus::Input,
+                    (NameNewAgentFocus::Input, false) => NameNewAgentFocus::RandomizedNameCheckbox,
+                    (NameNewAgentFocus::RandomizedNameCheckbox, false) => {
+                        NameNewAgentFocus::OrchestratorCheckbox
+                    }
+                    (NameNewAgentFocus::OrchestratorCheckbox, false) => NameNewAgentFocus::Input,
                 }
-                (NameNewAgentFocus::RandomizedNameCheckbox, true) => NameNewAgentFocus::Input,
-                (NameNewAgentFocus::Input, false) => NameNewAgentFocus::RandomizedNameCheckbox,
-                (NameNewAgentFocus::RandomizedNameCheckbox, false) => {
-                    NameNewAgentFocus::OrchestratorCheckbox
+            } else {
+                match (*focus, forward) {
+                    (NameNewAgentFocus::Input, _) => NameNewAgentFocus::RandomizedNameCheckbox,
+                    (NameNewAgentFocus::RandomizedNameCheckbox, _) => NameNewAgentFocus::Input,
+                    // The orchestrator control is hidden for starting agents;
+                    // land on the input if a stale focus points at it.
+                    (NameNewAgentFocus::OrchestratorCheckbox, _) => NameNewAgentFocus::Input,
                 }
-                (NameNewAgentFocus::OrchestratorCheckbox, false) => NameNewAgentFocus::Input,
             };
         }
     }
@@ -6481,7 +6492,9 @@ impl App {
         };
         match focus {
             NameNewAgentFocus::OrchestratorCheckbox => {
-                if let PromptState::NameNewAgent { role, .. } = &mut self.prompt {
+                if let PromptState::NameNewAgent { request, role, .. } = &mut self.prompt
+                    && !matches!(request, CreateAgentRequest::Starting { .. })
+                {
                     *role = if role.is_orchestrator() {
                         crate::model::AgentRole::Worker
                     } else {
@@ -6543,7 +6556,14 @@ impl App {
                 }
             }
             OverlayCheckboxId::NameNewAgentOrchestrator => {
-                if let PromptState::NameNewAgent { role, focus, .. } = &mut self.prompt {
+                if let PromptState::NameNewAgent {
+                    request,
+                    role,
+                    focus,
+                    ..
+                } = &mut self.prompt
+                    && !matches!(request, CreateAgentRequest::Starting { .. })
+                {
                     *role = if role.is_orchestrator() {
                         crate::model::AgentRole::Worker
                     } else {
@@ -7103,17 +7123,17 @@ impl App {
                     self.create_agent_for_selected_project()?;
                 }
             }
-            Some(LeftItem::ScratchHeader) => {
-                let has_sessions = self.sessions.iter().any(|session| session.is_scratch());
+            Some(LeftItem::StartingHeader) | Some(LeftItem::StartingEmpty) => {
+                let has_sessions = self.sessions.iter().any(|session| session.is_starting());
                 if has_sessions {
-                    if self.collapsed_projects.contains(SCRATCH_PROJECT_ID) {
-                        self.collapsed_projects.remove(SCRATCH_PROJECT_ID);
+                    if self.collapsed_projects.contains(STARTING_PROJECT_ID) {
+                        self.collapsed_projects.remove(STARTING_PROJECT_ID);
                         self.rebuild_left_items();
                     }
                     if let Some(pos) = self
                         .left_items()
                         .iter()
-                        .position(|item| matches!(item, LeftItem::Session(si) if self.sessions[*si].is_scratch()))
+                        .position(|item| matches!(item, LeftItem::Session(si) if self.sessions[*si].is_starting()))
                     {
                         self.selected_left = pos;
                         self.center_mode = CenterMode::Agent;
@@ -7131,7 +7151,7 @@ impl App {
                         }
                     }
                 } else {
-                    self.create_scratch_agent()?;
+                    self.create_starting_agent()?;
                 }
             }
             Some(LeftItem::Session(_)) => {
@@ -7154,7 +7174,7 @@ impl App {
             Some(LeftItem::Delegation(_)) => {}
             Some(LeftItem::RelatedSeparator) => {}
             Some(LeftItem::RelatedGroupLabel(_)) => {}
-            Some(LeftItem::ScratchSeparator) => {}
+            Some(LeftItem::StartingSeparator) => {}
             None => {}
         }
         Ok(())
@@ -8314,7 +8334,7 @@ fn is_terminal_link_click_modifier(modifiers: KeyModifiers) -> bool {
 fn set_create_agent_request_custom_name(request: &mut CreateAgentRequest, name: String) {
     match request {
         CreateAgentRequest::NewProject { custom_name, .. }
-        | CreateAgentRequest::Scratch { custom_name, .. }
+        | CreateAgentRequest::Starting { custom_name, .. }
         | CreateAgentRequest::ForkSession { custom_name, .. }
         | CreateAgentRequest::PullRequest { custom_name, .. }
         | CreateAgentRequest::ExistingManagedWorktree { custom_name, .. }
@@ -8359,7 +8379,7 @@ mod tests {
     use crate::keybindings::{Action, BINDING_DEFS, BindingScope, RuntimeBindings};
     use crate::model::{
         AgentSession, ChangedFile, CompanionTerminalStatus, PrInfo, PrState, Project,
-        ProjectBranchStatus, ProviderKind, SCRATCH_PROJECT_ID, SessionStatus, SessionSurface,
+        ProjectBranchStatus, ProviderKind, STARTING_PROJECT_ID, SessionStatus, SessionSurface,
     };
     use crate::pty::PtyClient;
     use crate::statusline::StatusLine;
@@ -8618,7 +8638,7 @@ mod tests {
             terminal_return_to_list: false,
             terminal_counter: 0,
             create_agent_in_flight: false,
-            scratch_conversion_in_flight: false,
+            starting_conversion_in_flight: false,
             agent_launches_in_flight: std::collections::HashSet::new(),
             pulls_in_flight: std::collections::HashSet::new(),
             rebases_in_flight: std::collections::HashSet::new(),
@@ -9890,15 +9910,15 @@ not_a_real_action = ["x"]
     }
 
     #[test]
-    fn submitting_a_scratch_name_prompt_creates_an_orchestrator_session() {
+    fn submitting_a_starting_name_prompt_creates_an_orchestrator_session() {
         let mut app = test_app(default_bindings());
-        let mut scratch = app.projects[0].clone();
-        scratch.id = SCRATCH_PROJECT_ID.to_string();
-        scratch.name = crate::model::SCRATCH_PROJECT_NAME.to_string();
-        scratch.path = app.paths.scratch_root().to_string_lossy().to_string();
-        scratch.leading_branch = None;
-        scratch.current_branch = String::new();
-        app.projects.push(scratch);
+        let mut starting = app.projects[0].clone();
+        starting.id = STARTING_PROJECT_ID.to_string();
+        starting.name = crate::model::STARTING_PROJECT_NAME.to_string();
+        starting.path = app.paths.starting_root().to_string_lossy().to_string();
+        starting.leading_branch = None;
+        starting.current_branch = String::new();
+        app.projects.push(starting);
         app.config
             .providers
             .commands
@@ -9906,24 +9926,24 @@ not_a_real_action = ["x"]
             .expect("codex provider")
             .command = "true".to_string();
 
-        app.create_scratch_agent().expect("scratch prompt opens");
+        app.create_starting_agent().expect("starting prompt opens");
         match &mut app.prompt {
             PromptState::NameNewAgent { input, .. } => input.set_text("notes".to_string()),
-            other => panic!("expected scratch name prompt, got {other:?}"),
+            other => panic!("expected starting name prompt, got {other:?}"),
         }
 
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-            .expect("submit scratch name prompt");
+            .expect("submit starting name prompt");
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             app.drain_events();
-            if app.sessions.iter().any(|session| session.is_scratch()) {
+            if app.sessions.iter().any(|session| session.is_starting()) {
                 break;
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "scratch agent creation did not complete; status: {}",
+                "starting agent creation did not complete; status: {}",
                 app.status.message()
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -9932,11 +9952,11 @@ not_a_real_action = ["x"]
         let session = app
             .sessions
             .iter()
-            .find(|session| session.is_scratch())
-            .expect("scratch session");
+            .find(|session| session.is_starting())
+            .expect("starting session");
         assert!(
             session.role.is_orchestrator(),
-            "submitting the scratch name prompt should persist the orchestrator role"
+            "submitting the starting name prompt should persist the orchestrator role"
         );
     }
 
@@ -16884,7 +16904,7 @@ cyan = "#00ffff"
         );
         assert_eq!(
             app.status.message(),
-            "Scanning for inactive yvo-managed worktrees and scratch workspaces eligible for cleanup. The review list will appear when the scan finishes."
+            "Scanning for inactive yvo-managed worktrees and starting folders eligible for cleanup. The review list will appear when the scan finishes."
         );
     }
 
@@ -17369,7 +17389,7 @@ cyan = "#00ffff"
                 .any(|binding| binding.action == Action::ForcePushToRemote)
         );
 
-        app.sessions[0].project_id = SCRATCH_PROJECT_ID.to_string();
+        app.sessions[0].project_id = STARTING_PROJECT_ID.to_string();
         assert!(
             app.filtered_palette_commands("force-push")
                 .iter()
@@ -19735,12 +19755,12 @@ cyan = "#00ffff"
         app
     }
 
-    fn select_scratch_agent(app: &mut App) {
-        push_search_project(app, crate::model::SCRATCH_PROJECT_ID, "Scratch");
+    fn select_starting_agent(app: &mut App) {
+        push_search_project(app, crate::model::STARTING_PROJECT_ID, "Starting");
         push_search_session(
             app,
-            "scratch-1",
-            crate::model::SCRATCH_PROJECT_ID,
+            "starting-1",
+            crate::model::STARTING_PROJECT_ID,
             "adhoc",
             "adhoc",
         );
@@ -19748,9 +19768,9 @@ cyan = "#00ffff"
             .left_items()
             .iter()
             .position(|item| {
-                matches!(item, LeftItem::Session(index) if app.sessions[*index].is_scratch())
+                matches!(item, LeftItem::Session(index) if app.sessions[*index].is_starting())
             })
-            .expect("scratch session");
+            .expect("starting session");
         app.selected_left = index;
     }
 
@@ -19911,43 +19931,43 @@ cyan = "#00ffff"
     }
 
     #[test]
-    fn scratch_header_shows_the_adhoc_label() {
+    fn starting_header_shows_the_orchestrator_label() {
         let mut app = search_test_app();
-        select_scratch_agent(&mut app);
+        select_starting_agent(&mut app);
 
         let rendered = render_to_string(&mut app, 160, 24);
 
         assert!(
-            rendered.contains("Scratch (ad-hoc)"),
-            "the scratch header should use the ad-hoc label, got: {rendered}"
+            rendered.contains("Starting Point (orchestrator"),
+            "the starting header should use the orchestrator label, got: {rendered}"
         );
         assert!(
-            !rendered.contains("Scratch (ad-hoc) (1)"),
-            "the scratch header should not show an agent count, got: {rendered}"
+            !rendered.contains("Starting Point (orchestrator) (1)"),
+            "the starting header should not show an agent count, got: {rendered}"
         );
     }
 
     #[test]
-    fn scratch_section_separator_is_labelled_scratch() {
+    fn starting_section_uses_a_plain_separator() {
         let mut app = search_test_app();
-        select_scratch_agent(&mut app);
+        select_starting_agent(&mut app);
 
         let rendered = render_to_string(&mut app, 160, 24);
 
         assert!(
-            rendered.contains("─ Scratch ─"),
-            "the scratch section separator should be labelled Scratch, got: {rendered}"
+            !rendered.contains("─ Starting ─"),
+            "the starting section should not duplicate its header in the separator, got: {rendered}"
         );
         assert!(
             !rendered.contains("Projects with no agents"),
-            "the scratch section should not reuse the empty-projects label, got: {rendered}"
+            "the starting section should not reuse the empty-projects label, got: {rendered}"
         );
     }
 
     #[test]
-    fn selecting_a_scratch_agent_hides_the_right_pane_and_skips_files_focus() {
+    fn selecting_a_starting_agent_hides_the_right_pane_and_skips_files_focus() {
         let mut app = search_test_app();
-        select_scratch_agent(&mut app);
+        select_starting_agent(&mut app);
 
         assert!(app.right_pane_hidden());
         app.focus = FocusPane::Center;
@@ -19960,10 +19980,10 @@ cyan = "#00ffff"
     }
 
     #[test]
-    fn scratch_right_pane_can_be_shown_from_config() {
+    fn starting_right_pane_can_be_shown_from_config() {
         let mut app = search_test_app();
-        app.config.ui.hide_scratch_right_pane = false;
-        select_scratch_agent(&mut app);
+        app.config.ui.hide_starting_right_pane = false;
+        select_starting_agent(&mut app);
 
         assert!(!app.right_pane_hidden());
         app.focus = FocusPane::Center;
@@ -19972,9 +19992,9 @@ cyan = "#00ffff"
     }
 
     #[test]
-    fn rendering_a_scratch_agent_hides_the_right_pane() {
+    fn rendering_a_starting_agent_hides_the_right_pane() {
         let mut app = search_test_app();
-        select_scratch_agent(&mut app);
+        select_starting_agent(&mut app);
         app.focus = FocusPane::Files;
 
         let rendered = render_to_string(&mut app, 160, 24);
@@ -19986,50 +20006,50 @@ cyan = "#00ffff"
         );
         assert_eq!(app.mouse_layout.right.width, 0);
         assert!(
-            !rendered.contains("Scratch Agent"),
-            "the right pane should not render for a scratch agent, got: {rendered}"
+            !rendered.contains("This agent runs outside"),
+            "the right pane should not render for a starting agent, got: {rendered}"
         );
 
-        app.config.ui.hide_scratch_right_pane = false;
+        app.config.ui.hide_starting_right_pane = false;
         let rendered = render_to_string(&mut app, 160, 24);
 
         assert!(app.mouse_layout.right.width > 0);
         assert!(
-            rendered.contains("Scratch Agent"),
+            rendered.contains("This agent runs outside"),
             "the info pane should render when the config allows it, got: {rendered}"
         );
     }
 
     #[test]
-    fn the_scratch_header_keeps_its_selection_while_filtering() {
+    fn the_starting_header_keeps_its_selection_while_filtering() {
         let mut app = search_test_app();
-        push_search_project(&mut app, crate::model::SCRATCH_PROJECT_ID, "Scratch");
+        push_search_project(&mut app, crate::model::STARTING_PROJECT_ID, "Starting");
         push_search_session(
             &mut app,
-            "scratch-1",
-            crate::model::SCRATCH_PROJECT_ID,
+            "starting-1",
+            crate::model::STARTING_PROJECT_ID,
             "adhoc",
             "adhoc",
         );
-        let scratch_index = app
+        let starting_index = app
             .left_items()
             .iter()
-            .position(|item| matches!(item, LeftItem::ScratchHeader))
-            .expect("scratch header");
-        app.selected_left = scratch_index;
+            .position(|item| matches!(item, LeftItem::StartingHeader))
+            .expect("starting header");
+        app.selected_left = starting_index;
         assert_eq!(
             app.selected_left_target(),
-            Some(crate::app::LeftSelectionTarget::Scratch)
+            Some(crate::app::LeftSelectionTarget::Starting)
         );
 
         open_sidebar_search(&mut app);
-        type_text(&mut app, "scratch");
+        type_text(&mut app, "starting");
 
         assert!(app.left_search_is_filtering());
         assert_eq!(
             app.selected_left_target(),
-            Some(crate::app::LeftSelectionTarget::Scratch),
-            "the scratch header selection should survive the filtered rebuild"
+            Some(crate::app::LeftSelectionTarget::Starting),
+            "the starting header selection should survive the filtered rebuild"
         );
     }
 
