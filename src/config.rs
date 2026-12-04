@@ -1234,9 +1234,13 @@ fn repair_opencode_initial_prompt_args(doc: &mut DocumentMut) -> bool {
         return false;
     }
     let stock = stock_opencode();
+    // A missing launch_modes table is old but still stock; the launch-mode
+    // migration runs separately and will backfill it.
+    let stock_launch_modes =
+        parsed.launch_modes.is_empty() || parsed.launch_modes == stock.launch_modes;
     if parsed.command != stock.command
         || parsed.args != stock.args
-        || parsed.launch_modes != stock.launch_modes
+        || !stock_launch_modes
         || parsed.resume_args != stock.resume_args
         || parsed.fork_args != stock.fork_args
         || parsed.oneshot_args != stock.oneshot_args
@@ -4380,6 +4384,26 @@ dangerous = true
         let mut rendered = String::new();
         let mut unsafe_stock = stock_opencode();
         unsafe_stock.initial_prompt_args = Some(unsafe_stock_opencode_initial_prompt_args());
+        render_provider_config(&mut rendered, "opencode", &unsafe_stock);
+        let mut doc: DocumentMut = rendered.parse().expect("parse provider");
+
+        assert!(repair_opencode_initial_prompt_args(&mut doc));
+
+        let parsed = provider_table_config(
+            doc["providers"]["opencode"]
+                .as_table()
+                .expect("opencode table"),
+        )
+        .expect("parse repaired provider");
+        assert_eq!(parsed.initial_prompt_args, Some(Vec::new()));
+    }
+
+    #[test]
+    fn repair_opencode_initial_prompt_args_handles_a_missing_launch_modes_table() {
+        let mut rendered = String::new();
+        let mut unsafe_stock = stock_opencode();
+        unsafe_stock.initial_prompt_args = Some(unsafe_stock_opencode_initial_prompt_args());
+        unsafe_stock.launch_modes.clear();
         render_provider_config(&mut rendered, "opencode", &unsafe_stock);
         let mut doc: DocumentMut = rendered.parse().expect("parse provider");
 
