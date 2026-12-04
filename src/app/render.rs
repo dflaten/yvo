@@ -714,13 +714,13 @@ impl App {
                 Style::default().fg(self.theme.branch_fg).bg(bg),
             ));
             spans.push(Span::styled(" ╱ ", Style::default().fg(sep_fg).bg(bg)));
-            if project.is_scratch() {
+            if project.is_starting() {
                 spans.push(Span::styled(
                     "workspace: ",
                     Style::default().fg(label_fg).bg(bg),
                 ));
                 spans.push(Span::styled(
-                    "ad-hoc (not a git repository)".to_string(),
+                    "starting folder (not a git repository)".to_string(),
                     Style::default().fg(self.theme.branch_fg).bg(bg),
                 ));
             } else {
@@ -734,7 +734,7 @@ impl App {
                 ));
             }
             if let Some(session) = self.selected_session()
-                && (project.is_scratch() || session.branch_name != project.current_branch)
+                && (project.is_starting() || session.branch_name != project.current_branch)
             {
                 spans.push(Span::styled(" ╱ ", Style::default().fg(sep_fg).bg(bg)));
                 spans.push(Span::styled(
@@ -917,7 +917,7 @@ impl App {
                     LeftItem::EmptyProjectsSpacer => ListItem::new(Line::from("")),
                     LeftItem::RelatedSeparator
                     | LeftItem::EmptyProjectsSeparator
-                    | LeftItem::ScratchSeparator => ListItem::new(Line::from(Span::styled(
+                    | LeftItem::StartingSeparator => ListItem::new(Line::from(Span::styled(
                         "─",
                         Style::default().fg(self.theme.header_separator_fg),
                     ))),
@@ -925,8 +925,8 @@ impl App {
                         "·",
                         Style::default().fg(self.theme.related_link_fg),
                     ))),
-                    LeftItem::ScratchHeader => {
-                        let icon = if self.collapsed_projects.contains(SCRATCH_PROJECT_ID) {
+                    LeftItem::StartingHeader => {
+                        let icon = if self.collapsed_projects.contains(STARTING_PROJECT_ID) {
                             "▸"
                         } else {
                             "▾"
@@ -936,6 +936,10 @@ impl App {
                             Style::default().fg(self.theme.project_icon),
                         )))
                     }
+                    LeftItem::StartingEmpty => ListItem::new(Line::from(Span::styled(
+                        "＋",
+                        Style::default().fg(self.theme.project_icon),
+                    ))),
                 })
                 .collect::<Vec<_>>();
             let mut state = ListState::default().with_selected(Some(self.selected_left));
@@ -1364,13 +1368,12 @@ impl App {
                         ),
                     ]))
                 }
-                LeftItem::ScratchSeparator => ListItem::new(left_section_separator_line(
-                    projects_inner_width,
-                    &self.theme,
-                    SCRATCH_PROJECT_NAME,
-                )),
-                LeftItem::ScratchHeader => {
-                    let icon = if self.collapsed_projects.contains(SCRATCH_PROJECT_ID) {
+                LeftItem::StartingSeparator => ListItem::new(Line::from(Span::styled(
+                    "─",
+                    Style::default().fg(self.theme.header_separator_fg),
+                ))),
+                LeftItem::StartingHeader => {
+                    let icon = if self.collapsed_projects.contains(STARTING_PROJECT_ID) {
                         "▸ "
                     } else {
                         "▾ "
@@ -1378,13 +1381,23 @@ impl App {
                     let spans = vec![
                         Span::styled(icon, Style::default().fg(self.theme.project_icon)),
                         Span::styled(
-                            SCRATCH_PROJECT_NAME.to_string(),
+                            STARTING_PROJECT_NAME.to_string(),
                             Style::default()
                                 .fg(self.theme.text_fg)
                                 .add_modifier(Modifier::BOLD),
                         ),
                         Span::styled(
-                            " (ad-hoc)",
+                            " (orchestrator)",
+                            Style::default().fg(self.theme.hint_dim_desc_fg),
+                        ),
+                    ];
+                    ListItem::new(Line::from(spans))
+                }
+                LeftItem::StartingEmpty => {
+                    let spans = vec![
+                        Span::styled("  ＋ ", Style::default().fg(self.theme.project_icon)),
+                        Span::styled(
+                            "Start something new",
                             Style::default().fg(self.theme.hint_dim_desc_fg),
                         ),
                     ];
@@ -2323,13 +2336,13 @@ impl App {
             self.mouse_layout.pr_list = None;
         }
 
-        // A scratch mission root has no worktree of its own, but its delegated
+        // A starting mission root has no worktree of its own, but its delegated
         // children still have PRs worth showing above the workspace info pane.
         if self
             .selected_session()
-            .is_some_and(|session| session.is_scratch())
+            .is_some_and(|session| session.is_starting())
         {
-            self.render_scratch_workspace_pane(frame, area);
+            self.render_starting_workspace_pane(frame, area);
             return;
         }
 
@@ -2472,9 +2485,9 @@ impl App {
         ListItem::new(Line::from(spans))
     }
 
-    fn render_scratch_workspace_pane(&mut self, frame: &mut Frame, area: Rect) {
+    fn render_starting_workspace_pane(&mut self, frame: &mut Frame, area: Rect) {
         let focused = self.focus == FocusPane::Files;
-        let block = self.themed_block("Scratch Agent", focused);
+        let block = self.themed_block("Starting Point", focused);
         let inner = block.inner(area);
         block.render(area, frame.buffer_mut());
         self.mouse_layout.unstaged_list = None;
@@ -2486,7 +2499,34 @@ impl App {
             return;
         };
         let workspace = session.worktree_path.clone();
-        let lines = vec![
+        let group_ids = self.mission_group_ids_for(session);
+        let mission_children = self
+            .sessions
+            .iter()
+            .filter(|candidate| {
+                candidate.id != session.id
+                    && (candidate.parent_session_id.as_deref() == Some(session.id.as_str())
+                        || candidate
+                            .group_id
+                            .as_deref()
+                            .is_some_and(|id| group_ids.iter().any(|gid| gid == id)))
+            })
+            .collect::<Vec<_>>();
+        let pending_delegations = self
+            .delegations
+            .iter()
+            .filter(|delegation| {
+                delegation.parent_session_id == session.id && delegation.child_session_id.is_none()
+            })
+            .count();
+        let mut repositories = mission_children
+            .iter()
+            .map(|child| self.project_name_for_session(child))
+            .collect::<Vec<_>>();
+        repositories.sort();
+        repositories.dedup();
+
+        let mut lines = vec![
             Line::from(""),
             Line::from(Span::styled(
                 " This agent runs outside a git repository.",
@@ -2494,7 +2534,7 @@ impl App {
             )),
             Line::from(""),
             Line::from(Span::styled(
-                " Workspace:",
+                " Starting folder:",
                 Style::default().fg(self.theme.provider_label_fg),
             )),
             Line::from(Span::styled(
@@ -2506,14 +2546,69 @@ impl App {
             )),
             Line::from(""),
             Line::from(Span::styled(
-                " File changes and diffs are unavailable until this agent is converted to a project.",
-                Style::default().fg(self.theme.hint_desc_fg),
-            )),
-            Line::from(Span::styled(
-                " Use the agent terminal, or open the workspace folder in your editor.",
-                Style::default().fg(self.theme.hint_desc_fg),
+                format!(" Mission agents: {}", mission_children.len()),
+                Style::default().fg(self.theme.provider_label_fg),
             )),
         ];
+        if mission_children.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "  No delegated agents yet.",
+                Style::default().fg(self.theme.hint_desc_fg),
+            )));
+        } else {
+            for child in mission_children.iter().take(6) {
+                lines.push(Line::from(Span::styled(
+                    format!(
+                        "  • {} ({})",
+                        git::ellipsize_middle(
+                            &child.display_name(),
+                            inner.width.saturating_sub(8) as usize
+                        ),
+                        child.status.as_str()
+                    ),
+                    Style::default().fg(self.theme.hint_desc_fg),
+                )));
+            }
+            if mission_children.len() > 6 {
+                lines.push(Line::from(Span::styled(
+                    format!("  … {} more", mission_children.len() - 6),
+                    Style::default().fg(self.theme.hint_desc_fg),
+                )));
+            }
+        }
+        if pending_delegations > 0 {
+            lines.push(Line::from(Span::styled(
+                format!("  {pending_delegations} pending delegation(s)"),
+                Style::default().fg(self.theme.hint_desc_fg),
+            )));
+        }
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            " Repositories:",
+            Style::default().fg(self.theme.provider_label_fg),
+        )));
+        if repositories.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "  none yet",
+                Style::default().fg(self.theme.hint_desc_fg),
+            )));
+        } else {
+            for repository in repositories.iter().take(4) {
+                lines.push(Line::from(Span::styled(
+                    format!("  • {repository}"),
+                    Style::default().fg(self.theme.hint_desc_fg),
+                )));
+            }
+        }
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            " File changes and diffs are unavailable until this agent is promoted to a project.",
+            Style::default().fg(self.theme.hint_desc_fg),
+        )));
+        lines.push(Line::from(Span::styled(
+            " Use the agent terminal, or open the starting folder in your editor.",
+            Style::default().fg(self.theme.hint_desc_fg),
+        )));
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
             .render(inner, frame.buffer_mut());
@@ -5797,11 +5892,11 @@ impl App {
                 focus,
                 ..
             } => {
-                let is_scratch = self
+                let is_starting = self
                     .sessions
                     .iter()
                     .find(|session| session.id == *session_id)
-                    .is_some_and(|session| session.is_scratch());
+                    .is_some_and(|session| session.is_starting());
                 self.render_dim_overlay(frame);
                 let dialog_width = 56.min(frame.area().width.max(1));
                 let inner_width = dialog_width.saturating_sub(2);
@@ -5818,8 +5913,8 @@ impl App {
                     Line::from(""),
                 ];
                 body_lines.push(Line::from(Span::styled(
-                    if is_scratch {
-                        " The scratch folder and its files will be preserved on disk."
+                    if is_starting {
+                        " The starting folder and its files will be preserved on disk."
                     } else {
                         " Worktree and branch will be preserved on disk."
                     },
@@ -5900,7 +5995,7 @@ impl App {
                 let lines = vec![
                     Line::from(""),
                     Line::from(
-                        " Cleanup removes inactive yvo-managed worktrees and scratch workspaces.",
+                        " Cleanup removes inactive yvo-managed worktrees and starting folders.",
                     ),
                     Line::from(""),
                     Line::from(Span::styled(
@@ -5949,7 +6044,7 @@ impl App {
                     vec![
                         Line::from(""),
                         Line::from(
-                            " No inactive yvo-managed worktrees or scratch workspaces meet the cleanup criteria.",
+                            " No inactive yvo-managed worktrees or starting folders meet the cleanup criteria.",
                         ),
                         Line::from(""),
                         Line::from(Span::styled(
@@ -5966,7 +6061,7 @@ impl App {
                         )),
                         Line::from(""),
                         Line::from(Span::styled(
-                            " Uncommitted changes in selected worktrees and all files in selected scratch workspaces will be lost.",
+                            " Uncommitted changes in selected worktrees and all files in selected starting folders will be lost.",
                             Style::default().fg(self.theme.warning_fg),
                         )),
                         Line::from(""),
@@ -6002,10 +6097,10 @@ impl App {
                         )));
                         last_project = Some(candidate.project_name.as_str());
                     }
-                    let is_scratch = candidate.project_id == SCRATCH_PROJECT_ID;
+                    let is_starting = candidate.project_id == STARTING_PROJECT_ID;
                     let session_count = candidate.session_ids.len();
-                    let session_label = if is_scratch {
-                        "scratch workspace".to_string()
+                    let session_label = if is_starting {
+                        "starting folder".to_string()
                     } else if session_count == 0 {
                         "no database session".to_string()
                     } else if session_count == 1 {
@@ -6013,7 +6108,7 @@ impl App {
                     } else {
                         format!("{session_count} sessions")
                     };
-                    let activity_label = if is_scratch {
+                    let activity_label = if is_starting {
                         "last activity"
                     } else {
                         "last commit"
@@ -6736,7 +6831,7 @@ impl App {
                     use_button: use_area,
                 };
             }
-            PromptState::ConvertScratchToProject {
+            PromptState::PromoteStartingPoint {
                 session_label,
                 input,
                 ..
@@ -6745,7 +6840,7 @@ impl App {
                 let dialog_width = 68.min(frame.area().width.max(1));
                 let area = centered_rect_exact(dialog_width, 12, frame.area());
                 self.clear_overlay_area(frame, area);
-                let outer = self.themed_overlay_block("Convert Scratch Agent");
+                let outer = self.themed_overlay_block("Promote Starting Point to Project");
                 let inner = outer.inner(area);
                 outer.render(area, frame.buffer_mut());
 
@@ -6760,7 +6855,7 @@ impl App {
                     .areas(inner);
 
                 Paragraph::new(Line::from(Span::styled(
-                    format!(" Convert \"{session_label}\" into a new project."),
+                    format!(" Promote \"{session_label}\" into a new project."),
                     Style::default().fg(self.theme.input_label_fg),
                 )))
                 .render(label_area, frame.buffer_mut());
@@ -6774,7 +6869,7 @@ impl App {
                         Style::default().fg(self.theme.hint_desc_fg),
                     )),
                     Line::from(Span::styled(
-                        " The scratch folder is kept as a backup for the cleanup workflow.",
+                        " The starting folder is kept as a backup for the cleanup workflow.",
                         Style::default().fg(self.theme.hint_desc_fg),
                     )),
                 ])
@@ -6829,7 +6924,7 @@ impl App {
                 ));
                 Paragraph::new(Line::from(hints)).render(hint_area, frame.buffer_mut());
             }
-            PromptState::PickScratchProject {
+            PromptState::PickStartingProject {
                 session_label,
                 projects,
                 selected,
@@ -6842,7 +6937,7 @@ impl App {
                 let area =
                     centered_rect_exact(dialog_width, available_height.min(20), frame.area());
                 self.clear_overlay_area(frame, area);
-                let outer = self.themed_overlay_block("Move Scratch Agent to Project");
+                let outer = self.themed_overlay_block("Attach Starting Point to Project");
                 let inner = outer.inner(area);
                 outer.render(area, frame.buffer_mut());
 
@@ -6858,11 +6953,11 @@ impl App {
 
                 Paragraph::new(vec![
                     Line::from(Span::styled(
-                        format!(" Move \"{session_label}\" into an existing project."),
+                        format!(" Attach \"{session_label}\" to an existing project."),
                         Style::default().fg(self.theme.input_label_fg),
                     )),
                     Line::from(Span::styled(
-                        " A fresh worktree is created, and scratch files are copied into it.",
+                        " A fresh worktree is created, and starting files are copied into it.",
                         Style::default().fg(self.theme.hint_desc_fg),
                     )),
                 ])
@@ -6879,7 +6974,7 @@ impl App {
                 )))
                 .render(filter_area, frame.buffer_mut());
 
-                let matching = filtered_scratch_project_indices(projects, &filter.text);
+                let matching = filtered_project_indices(projects, &filter.text);
                 let rows = usize::from(list_area.height).max(1);
                 let offset = selected.saturating_sub(rows.saturating_sub(1));
                 let items = matching
@@ -7146,6 +7241,11 @@ impl App {
                 ..
             } => {
                 self.render_dim_overlay(frame);
+                // A starting agent is always an orchestrator. The checkbox is
+                // only meaningful for project agents, where a worker is a valid
+                // choice.
+                let show_orchestrator_checkbox =
+                    !matches!(request, CreateAgentRequest::Starting { .. });
                 let orchestrator_checkbox = Checkbox::new("Orchestrator (coordinate only)")
                     .checked(role.is_orchestrator())
                     .state(if *focus == NameNewAgentFocus::OrchestratorCheckbox {
@@ -7162,14 +7262,19 @@ impl App {
                     });
                 let dialog_width = 60.min(frame.area().width.max(1));
                 let inner_width = dialog_width.saturating_sub(2);
-                let orchestrator_checkbox_height = orchestrator_checkbox
-                    .layout(
-                        inner_width,
-                        orchestrator_checkbox.marker_style(Style::default()),
-                        orchestrator_checkbox.label_style(Style::default()),
-                    )
-                    .height
-                    .saturating_add(1);
+                let orchestrator_checkbox_height = if show_orchestrator_checkbox {
+                    orchestrator_checkbox
+                        .layout(
+                            inner_width,
+                            orchestrator_checkbox.marker_style(Style::default()),
+                            orchestrator_checkbox.label_style(Style::default()),
+                        )
+                        .height
+                        .saturating_add(1)
+                } else {
+                    0
+                };
+                let orchestrator_checkbox_spacing = if show_orchestrator_checkbox { 1 } else { 0 };
                 let randomize_checkbox_height = randomize_checkbox
                     .layout(
                         inner_width,
@@ -7181,10 +7286,10 @@ impl App {
                 let checkbox_spacing = 1;
                 let footer_spacing = 1;
                 let context_line = match request {
-                    CreateAgentRequest::Scratch { project, .. } => Some(format!(
-                        " This agent will run in a new folder under {}. It is not attached to a git repository.",
-                        project.path
-                    )),
+                    CreateAgentRequest::Starting { .. } => Some(
+                        " Starts a coordinate-only orchestrator in its own starting folder. It has no repository; use it for cross-repo work, system troubleshooting, or exploring an idea."
+                            .to_string(),
+                    ),
                     CreateAgentRequest::ExistingManagedWorktree { worktree_path, .. } => {
                         Some(format!(
                             " This starts a fresh agent session in {}.",
@@ -7205,14 +7310,19 @@ impl App {
                     dialog_width,
                     10 + context_height
                         + orchestrator_checkbox_height
-                        + checkbox_spacing
+                        + orchestrator_checkbox_spacing
                         + randomize_checkbox_height
                         + footer_spacing,
                     frame.area(),
                 );
                 self.clear_overlay_area(frame, area);
 
-                let outer = self.themed_overlay_block("Name New Agent");
+                let title = if matches!(request, CreateAgentRequest::Starting { .. }) {
+                    "Start a Mission"
+                } else {
+                    "Name New Agent"
+                };
+                let outer = self.themed_overlay_block(title);
                 let inner = outer.inner(area);
                 outer.render(area, frame.buffer_mut());
 
@@ -7232,7 +7342,7 @@ impl App {
                         Constraint::Length(1),
                         Constraint::Length(context_height),
                         Constraint::Length(3),
-                        Constraint::Length(checkbox_spacing),
+                        Constraint::Length(orchestrator_checkbox_spacing),
                         Constraint::Length(orchestrator_checkbox_height),
                         Constraint::Length(checkbox_spacing),
                         Constraint::Length(randomize_checkbox_height),
@@ -7245,8 +7355,8 @@ impl App {
                     CreateAgentRequest::ExistingManagedWorktree { .. } => {
                         " Enter a display name for the new agent:"
                     }
-                    CreateAgentRequest::Scratch { .. } => {
-                        " Enter a name for the scratch agent (used as workspace folder):"
+                    CreateAgentRequest::Starting { .. } => {
+                        " Name this starting point (used as folder name):"
                     }
                     _ => " Enter a name for the new agent (used as branch name):",
                 };
@@ -7297,24 +7407,31 @@ impl App {
                     .block(input_block)
                     .render(input_area, frame.buffer_mut());
 
-                let (orchestrator_checkbox_rect, _) = self.render_overlay_checkbox(
-                    frame,
-                    orchestrator_checkbox_area,
-                    "Orchestrator (coordinate only)",
-                    role.is_orchestrator(),
-                    if *focus == NameNewAgentFocus::OrchestratorCheckbox {
-                        CheckboxState::Focused
-                    } else {
-                        CheckboxState::Normal
-                    },
-                    Some(Line::from(Span::styled(
-                        format!(
-                            "{}Do not edit this worktree; delegate every change",
-                            Checkbox::indent()
-                        ),
-                        Style::default().fg(self.theme.hint_desc_fg),
-                    ))),
-                );
+                let mut orchestrator_checkbox_rect = None;
+                if show_orchestrator_checkbox {
+                    let (rect, _) = self.render_overlay_checkbox(
+                        frame,
+                        orchestrator_checkbox_area,
+                        "Orchestrator (coordinate only)",
+                        role.is_orchestrator(),
+                        if *focus == NameNewAgentFocus::OrchestratorCheckbox {
+                            CheckboxState::Focused
+                        } else {
+                            CheckboxState::Normal
+                        },
+                        Some(Line::from(Span::styled(
+                            format!(
+                                "{}Do not edit this worktree; delegate every change",
+                                Checkbox::indent()
+                            ),
+                            Style::default().fg(self.theme.hint_desc_fg),
+                        ))),
+                    );
+                    orchestrator_checkbox_rect = Some(OverlayCheckbox {
+                        id: OverlayCheckboxId::NameNewAgentOrchestrator,
+                        rect,
+                    });
+                }
 
                 let (randomized_name_checkbox_rect, _) = self.render_overlay_checkbox(
                     frame,
@@ -7361,10 +7478,7 @@ impl App {
                 Paragraph::new(Line::from(hints)).render(hint_area, frame.buffer_mut());
                 self.overlay_layout.active = OverlayMouseLayout::NameNewAgent {
                     input: input_inner,
-                    orchestrator_checkbox: Some(OverlayCheckbox {
-                        id: OverlayCheckboxId::NameNewAgentOrchestrator,
-                        rect: orchestrator_checkbox_rect,
-                    }),
+                    orchestrator_checkbox: orchestrator_checkbox_rect,
                     checkbox: Some(OverlayCheckbox {
                         id: OverlayCheckboxId::NameNewAgentRandomizedPetName,
                         rect: randomized_name_checkbox_rect,
@@ -9729,8 +9843,8 @@ mod tests {
         let theme = Theme::default_dark();
 
         assert_eq!(
-            line_text(&left_section_separator_line(30, &theme, "Scratch")),
-            "────────── Scratch ───────────"
+            line_text(&left_section_separator_line(30, &theme, "Starting")),
+            "────────── Starting ──────────"
         );
         assert_eq!(
             line_text(&left_section_separator_line(
@@ -9747,11 +9861,11 @@ mod tests {
         let theme = Theme::default_dark();
 
         assert_eq!(
-            line_text(&left_section_separator_line(5, &theme, "Scratch")),
-            "Scrat"
+            line_text(&left_section_separator_line(5, &theme, "Starting")),
+            "Start"
         );
         assert_eq!(
-            line_text(&left_section_separator_line(0, &theme, "Scratch")),
+            line_text(&left_section_separator_line(0, &theme, "Starting")),
             ""
         );
     }

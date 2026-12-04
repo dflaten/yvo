@@ -11,7 +11,7 @@
 
 <img src="assets/yvo-logo.svg" width="200" align="right" alt="yvo logo" />
 
-`yvo` is a terminal UI for orchestrating multiple AI coding agents, each project agent in its own git worktree, plus ad-hoc scratch agents that are not attached to a project, with live agent terminals, companion terminals, macros, commit generation, and a command palette.
+`yvo` is a terminal UI for orchestrating multiple AI coding agents, each project agent in its own git worktree, plus starting agents that begin before the work has a project, with live agent terminals, companion terminals, macros, commit generation, and a command palette.
 
 yvo is a renamed personal fork of [patrickdappollonio/dux](https://github.com/patrickdappollonio/dux). The original package was great, but I needed a few more workflow features to use it as my day-to-day agent manager. This fork is intended to be installed from source rather than through upstream release channels.
 
@@ -43,7 +43,7 @@ yvo is a renamed personal fork of [patrickdappollonio/dux](https://github.com/pa
 | 🖥 | Interface | Terminal UI with projects and agents, live agent output, changed files, and diffs |
 | 🌿 | Worktrees | One isolated git worktree per project agent, with fork and existing-worktree workflows |
 | ⇄ | Orchestrated work | Agents can delegate work into linked worktrees in the same repo or another project; the origin agent moves into this section with its delegation tree |
-| ✦ | Scratch | Always-visible ad-hoc agents that default to the orchestrator role, run in their own folders with the diff pane hidden, and can be converted into projects later |
+| ✦ | Starting Point | Always-visible entry point for coordinate-only orchestrators that start before the work has a project, with the mission pane and promotion into a project later |
 | 🤖 | Providers | Any CLI through a PTY; Claude, Codex, and OpenCode by default |
 | 🧰 | Workflow | Companion terminals, macros, queued diff comments, AI commit messages, and worktree PR tracking with stacked-PR detection |
 | 🎨 | Configuration | Fully commented config, rebindable keys, and a theme engine |
@@ -58,8 +58,8 @@ Recent fork additions include:
 - Copy and paste between agent and terminal panes.
 - A searchable project and agent sidebar that narrows the tree as you type.
 - A searchable existing-worktree picker for creating or reconnecting agents.
-- Cleanup for inactive managed worktrees and unreferenced scratch workspaces.
-- An always-visible Scratch workspace for ad-hoc agents that defaults to the orchestrator role, with the diff pane hidden and conversion into a new project or an existing project's worktree.
+- Cleanup for inactive managed worktrees and unreferenced starting folders.
+- An always-visible Starting Point section for coordinate-only orchestrators that begin before the work has a project, with the mission pane and promotion into a new or existing project.
 - Always-visible diffs against the base branch, with easy rebasing.
 - Queued comments on selected diff lines that can be sent back to an agent.
 - OpenCode session resume and discovery.
@@ -112,9 +112,8 @@ Use `--mode build` on `yvo agent delegate` to select it explicitly, or
 `--mode none` to launch with plain provider args. An agent created with the
 **Orchestrator** option is a coordinator: it should not edit its own worktree,
 and the sidebar labels its multi-repository mission with the branch name rather
-than the source project (scratch missions keep their title). Scratch agents
-default to this orchestrator role; uncheck the orchestrator checkbox in the
-scratch name prompt to create a scratch worker instead. The child reports
+than the source project (starting missions keep their title). Starting agents are
+always orchestrators, so the Starting Point create prompt has no role choice. The child reports
 back with:
 
 ```bash

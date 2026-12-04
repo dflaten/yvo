@@ -98,8 +98,8 @@ fn session_fields(
         session.status.as_str().to_lowercase(),
         project.name.to_lowercase(),
     ];
-    if session.is_scratch() {
-        fuzzy.push("scratch".to_string());
+    if session.is_starting() {
+        fuzzy.push("starting".to_string());
     }
     if session_in_related_section(session, related_group_ids) {
         fuzzy.push("related".to_string());
@@ -225,7 +225,7 @@ pub(crate) fn build_filtered_left_items_with_delegations(
 
     let mut project_hits: HashSet<&str> = HashSet::new();
     for project in projects {
-        if !project.is_scratch() && project_matches(project, &terms) {
+        if !project.is_starting() && project_matches(project, &terms) {
             project_hits.insert(project.id.as_str());
         }
     }
@@ -235,8 +235,36 @@ pub(crate) fn build_filtered_left_items_with_delegations(
     let related_group_ids = crate::app::related_section_group_ids(groups, &related_groups);
 
     let mut items = Vec::new();
+
+    // Starting Point is the first group in the sidebar, matching the unfiltered
+    // tree order.
+    if let Some((_, project)) = projects.iter().enumerate().find(|(_, p)| p.is_starting()) {
+        let project_hit = project_matches(project, &terms);
+        let matched = matching_sessions(
+            project,
+            sessions,
+            &related_group_ids,
+            sessions_by_project
+                .get(STARTING_PROJECT_ID)
+                .map(Vec::as_slice),
+            &terms,
+            project_hit,
+        );
+        if project_hit || !matched.is_empty() {
+            items.push(LeftItem::StartingHeader);
+            if matched.is_empty() {
+                // The project matched the query but has no agents. Keep the
+                // create affordance visible instead of showing a bare header.
+                items.push(LeftItem::StartingEmpty);
+            } else {
+                items.extend(matched.into_iter().map(LeftItem::Session));
+            }
+            items.push(LeftItem::StartingSeparator);
+        }
+    }
+
     for (project_index, project) in projects.iter().enumerate() {
-        if project.is_scratch() {
+        if project.is_starting() {
             continue;
         }
         let project_hit = project_hits.contains(project.id.as_str());
@@ -343,31 +371,20 @@ pub(crate) fn build_filtered_left_items_with_delegations(
     }
     if !related_items.is_empty() {
         if !items.is_empty() {
+            // Starting Point already sits above this section with its own
+            // divider. Do not stack two dividers when related work is the only
+            // thing that follows it.
+            if items.last() == Some(&LeftItem::StartingSeparator) {
+                items.pop();
+            }
             items.push(LeftItem::RelatedSeparator);
         }
         items.extend(related_items);
     }
 
-    // Scratch always lives below the other groups.
-    if let Some((_, project)) = projects.iter().enumerate().find(|(_, p)| p.is_scratch()) {
-        let project_hit = project_matches(project, &terms);
-        let matched = matching_sessions(
-            project,
-            sessions,
-            &related_group_ids,
-            sessions_by_project
-                .get(SCRATCH_PROJECT_ID)
-                .map(Vec::as_slice),
-            &terms,
-            project_hit,
-        );
-        if project_hit || !matched.is_empty() {
-            if !items.is_empty() {
-                items.push(LeftItem::ScratchSeparator);
-            }
-            items.push(LeftItem::ScratchHeader);
-            items.extend(matched.into_iter().map(LeftItem::Session));
-        }
+    // Do not leave a trailing divider when Starting Point is the only match.
+    if items.last() == Some(&LeftItem::StartingSeparator) {
+        items.pop();
     }
 
     items
@@ -549,7 +566,9 @@ impl App {
                 let session = self.sessions.get(*session_index)?;
                 Some(LeftSelectionTarget::Session(session.id.clone()))
             }
-            LeftItem::ScratchHeader => Some(LeftSelectionTarget::Scratch),
+            LeftItem::StartingHeader | LeftItem::StartingEmpty => {
+                Some(LeftSelectionTarget::Starting)
+            }
             _ => None,
         }
     }
@@ -574,7 +593,7 @@ impl App {
                 .iter()
                 .find(|session| session.id == id)
                 .is_some_and(|session| session.project_id == project_id),
-            Some(LeftSelectionTarget::Scratch) => project_id == SCRATCH_PROJECT_ID,
+            Some(LeftSelectionTarget::Starting) => project_id == STARTING_PROJECT_ID,
             None => false,
         }
     }
@@ -627,11 +646,13 @@ impl App {
                 };
                 match target {
                     LeftSelectionTarget::Project(id) => &project.id == id,
-                    LeftSelectionTarget::Scratch => project.is_scratch(),
+                    LeftSelectionTarget::Starting => project.is_starting(),
                     LeftSelectionTarget::Session(_) => false,
                 }
             }
-            LeftItem::ScratchHeader => matches!(target, LeftSelectionTarget::Scratch),
+            LeftItem::StartingHeader | LeftItem::StartingEmpty => {
+                matches!(target, LeftSelectionTarget::Starting)
+            }
             LeftItem::Session(index) => {
                 let Some(session) = self.sessions.get(*index) else {
                     return false;
@@ -668,7 +689,7 @@ mod tests {
     use crate::app::LeftItem;
     use crate::model::{
         AgentGroup, AgentSession, BaseMode, Delegation, DelegationState, Project,
-        ProjectBranchStatus, ProviderKind, SCRATCH_PROJECT_ID, SessionStatus,
+        ProjectBranchStatus, ProviderKind, STARTING_PROJECT_ID, SessionStatus,
     };
     use std::collections::HashSet;
 
@@ -856,20 +877,20 @@ mod tests {
     }
 
     #[test]
-    fn scratch_agents_are_searchable() {
+    fn starting_agents_are_searchable() {
         let mut projects = projects();
-        projects.push(project(SCRATCH_PROJECT_ID, "Scratch"));
+        projects.push(project(STARTING_PROJECT_ID, "Starting"));
         let mut sessions = sessions();
         sessions.push(session(
-            "scratch-1",
-            SCRATCH_PROJECT_ID,
+            "starting-1",
+            STARTING_PROJECT_ID,
             "adhoc",
             "adhoc",
             "codex",
         ));
 
         let items = filtered(&projects, &sessions, "adhoc");
-        assert_eq!(items, vec![LeftItem::ScratchHeader, LeftItem::Session(3)]);
+        assert_eq!(items, vec![LeftItem::StartingHeader, LeftItem::Session(3)]);
     }
 
     #[test]
@@ -1118,13 +1139,26 @@ mod tests {
     }
 
     #[test]
-    fn scratch_results_get_the_usual_separator() {
+    fn empty_starting_section_keeps_its_create_row_while_filtering() {
         let mut projects = projects();
-        projects.push(project(SCRATCH_PROJECT_ID, "Scratch"));
+        projects.push(project(STARTING_PROJECT_ID, "Starting Point"));
+
+        let items = filtered(&projects, &sessions(), "starting");
+
+        assert_eq!(
+            items,
+            vec![LeftItem::StartingHeader, LeftItem::StartingEmpty]
+        );
+    }
+
+    #[test]
+    fn starting_results_get_the_usual_separator() {
+        let mut projects = projects();
+        projects.push(project(STARTING_PROJECT_ID, "Starting"));
         let mut sessions = sessions();
         sessions.push(session(
-            "scratch-1",
-            SCRATCH_PROJECT_ID,
+            "starting-1",
+            STARTING_PROJECT_ID,
             "adhoc",
             "adhoc",
             "codex",
@@ -1132,13 +1166,13 @@ mod tests {
 
         let items = filtered(&projects, &sessions, "codex");
         assert_eq!(
-            items.last(),
+            items.get(1),
             Some(&LeftItem::Session(3)),
-            "the scratch agent should be the last row"
+            "the starting agent should follow the Starting Point header"
         );
         assert!(
-            items.contains(&LeftItem::ScratchSeparator),
-            "the scratch group should keep its separator: {items:?}"
+            items.contains(&LeftItem::StartingSeparator),
+            "the starting group should keep its separator: {items:?}"
         );
     }
 }

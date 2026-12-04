@@ -228,8 +228,8 @@ impl App {
         // filter to keep the new agent visible.
         self.clear_left_search();
 
-        if project.is_scratch() {
-            return self.open_name_new_agent_prompt(CreateAgentRequest::Scratch {
+        if project.is_starting() {
+            return self.open_name_new_agent_prompt(CreateAgentRequest::Starting {
                 project,
                 custom_name: None,
             });
@@ -239,19 +239,19 @@ impl App {
         Ok(())
     }
 
-    /// Open the name prompt for a new scratch agent, regardless of what is
+    /// Open the name prompt for a new starting agent, regardless of what is
     /// currently selected in the left pane.
-    pub(crate) fn create_scratch_agent(&mut self) -> Result<()> {
+    pub(crate) fn create_starting_agent(&mut self) -> Result<()> {
         let Some(project) = self
             .projects
             .iter()
-            .find(|project| project.is_scratch())
+            .find(|project| project.is_starting())
             .cloned()
         else {
-            self.set_error("The scratch workspace is unavailable.");
+            self.set_error("The starting folder is unavailable.");
             return Ok(());
         };
-        self.open_name_new_agent_prompt(CreateAgentRequest::Scratch {
+        self.open_name_new_agent_prompt(CreateAgentRequest::Starting {
             project,
             custom_name: None,
         })
@@ -278,13 +278,13 @@ impl App {
         })
     }
 
-    pub(crate) fn open_convert_scratch_to_project_prompt(&mut self) -> Result<()> {
+    pub(crate) fn open_convert_starting_to_project_prompt(&mut self) -> Result<()> {
         let Some(session) = self.selected_session().cloned() else {
-            self.set_error("Select a scratch agent first.");
+            self.set_error("Select a starting agent first.");
             return Ok(());
         };
-        if !session.is_scratch() {
-            self.set_error("Only scratch agents can be converted to projects.");
+        if !session.is_starting() {
+            self.set_error("Only starting agents can be promoted to projects.");
             return Ok(());
         }
         let label = session
@@ -303,42 +303,42 @@ impl App {
             .filter(|path| path.is_dir())
             .or_else(home::home_dir)
             .map(|base| {
-                default_scratch_project_destination(&base, &label, &self.projects)
+                default_starting_project_destination(&base, &label, &self.projects)
                     .to_string_lossy()
                     .to_string()
             })
             .unwrap_or_default();
         self.input_target = InputTarget::None;
         self.fullscreen_overlay = FullscreenOverlay::None;
-        self.prompt = PromptState::ConvertScratchToProject {
+        self.prompt = PromptState::PromoteStartingPoint {
             session_id: session.id,
             session_label: label,
             input: TextInput::with_text(default_path).with_placeholder("~/path/to/new-project"),
         };
         self.set_info(
-            "Enter the destination for the new project. Scratch files are copied there, a git repository is initialized, and the agent moves to a managed worktree.",
+            "Enter the destination for the new project. Starting files are copied there, a git repository is initialized, and the agent moves to a managed worktree.",
         );
         Ok(())
     }
 
-    pub(crate) fn open_move_scratch_to_project_prompt(&mut self) -> Result<()> {
+    pub(crate) fn open_move_starting_to_project_prompt(&mut self) -> Result<()> {
         let Some(session) = self.selected_session().cloned() else {
-            self.set_error("Select a scratch agent first.");
+            self.set_error("Select a starting agent first.");
             return Ok(());
         };
-        if !session.is_scratch() {
-            self.set_error("Only scratch agents can be moved into a project.");
+        if !session.is_starting() {
+            self.set_error("Only starting agents can be attached to a project.");
             return Ok(());
         }
         let projects = self
             .projects
             .iter()
-            .filter(|project| !project.is_scratch() && !project.path_missing)
+            .filter(|project| !project.is_starting() && !project.path_missing)
             .cloned()
             .collect::<Vec<_>>();
         if projects.is_empty() {
             self.set_error(
-                "No projects are available. Add a project first, or convert this scratch agent into a new project.",
+                "No projects are available. Add a project first, or promote this starting agent into a new project.",
             );
             return Ok(());
         }
@@ -348,7 +348,7 @@ impl App {
             .unwrap_or_else(|| session.branch_name.clone());
         self.input_target = InputTarget::None;
         self.fullscreen_overlay = FullscreenOverlay::None;
-        self.prompt = PromptState::PickScratchProject {
+        self.prompt = PromptState::PickStartingProject {
             session_id: session.id,
             session_label: label,
             projects,
@@ -356,14 +356,14 @@ impl App {
             filter: TextInput::new().with_placeholder("Search projects..."),
         };
         self.set_info(
-            "Choose the project that should receive this scratch work. The files are copied into a fresh managed worktree.",
+            "Choose the project that should receive this starting work. The files are copied into a fresh managed worktree.",
         );
         Ok(())
     }
 
-    pub(crate) fn apply_convert_scratch_to_project_prompt(&mut self) -> Result<()> {
+    pub(crate) fn apply_convert_starting_to_project_prompt(&mut self) -> Result<()> {
         let (session_id, raw_path) = match &self.prompt {
-            PromptState::ConvertScratchToProject {
+            PromptState::PromoteStartingPoint {
                 session_id, input, ..
             } => (session_id.clone(), input.text.trim().to_string()),
             _ => return Ok(()),
@@ -419,7 +419,7 @@ impl App {
             .canonicalize()
             .unwrap_or_else(|_| destination.clone());
         if self.projects.iter().any(|project| {
-            !project.is_scratch()
+            !project.is_starting()
                 && PathBuf::from(&project.path)
                     .canonicalize()
                     .unwrap_or_else(|_| PathBuf::from(&project.path))
@@ -432,14 +432,14 @@ impl App {
             return Ok(());
         }
         self.prompt = PromptState::None;
-        self.dispatch_scratch_conversion(
+        self.dispatch_starting_conversion(
             session_id,
-            ScratchConversionTarget::NewProject { destination },
+            StartingConversionTarget::NewProject { destination },
         )
     }
 
-    pub(crate) fn apply_move_scratch_to_project_prompt(&mut self) -> Result<()> {
-        let PromptState::PickScratchProject {
+    pub(crate) fn apply_move_starting_to_project_prompt(&mut self) -> Result<()> {
+        let PromptState::PickStartingProject {
             session_id,
             projects,
             selected,
@@ -450,7 +450,7 @@ impl App {
             return Ok(());
         };
         let session_id = session_id.clone();
-        let matches = filtered_scratch_project_indices(projects, &filter.text);
+        let matches = filtered_project_indices(projects, &filter.text);
         let Some(project) = matches
             .get(*selected)
             .and_then(|index| projects.get(*index))
@@ -460,19 +460,19 @@ impl App {
             return Ok(());
         };
         self.prompt = PromptState::None;
-        self.dispatch_scratch_conversion(
+        self.dispatch_starting_conversion(
             session_id,
-            ScratchConversionTarget::ExistingProject { project },
+            StartingConversionTarget::ExistingProject { project },
         )
     }
 
-    fn dispatch_scratch_conversion(
+    fn dispatch_starting_conversion(
         &mut self,
         session_id: String,
-        target: ScratchConversionTarget,
+        target: StartingConversionTarget,
     ) -> Result<()> {
-        if self.scratch_conversion_in_flight {
-            self.set_error("A scratch conversion is already in progress. Wait for it to finish.");
+        if self.starting_conversion_in_flight {
+            self.set_error("A starting promotion is already in progress. Wait for it to finish.");
             return Ok(());
         }
         let Some(session) = self
@@ -481,11 +481,11 @@ impl App {
             .find(|session| session.id == session_id)
             .cloned()
         else {
-            self.set_error("The scratch agent is no longer available.");
+            self.set_error("The starting agent is no longer available.");
             return Ok(());
         };
-        if !session.is_scratch() {
-            self.set_error("Only scratch agents can be converted.");
+        if !session.is_starting() {
+            self.set_error("Only starting agents can be promoted or attached.");
             return Ok(());
         }
 
@@ -516,31 +516,31 @@ impl App {
             ));
         }
 
-        self.scratch_conversion_in_flight = true;
+        self.starting_conversion_in_flight = true;
         let busy_message = match &target {
-            ScratchConversionTarget::NewProject { destination } => format!(
-                "Converting scratch agent \"{}\" into a new project at {}...",
+            StartingConversionTarget::NewProject { destination } => format!(
+                "Promoting starting agent \"{}\" into a new project at {}...",
                 session.branch_name,
                 destination.display()
             ),
-            ScratchConversionTarget::ExistingProject { project } => format!(
-                "Copying scratch agent \"{}\" into project \"{}\"...",
+            StartingConversionTarget::ExistingProject { project } => format!(
+                "Attaching starting agent \"{}\" to project \"{}\"...",
                 session.branch_name, project.name
             ),
         };
         self.set_busy(busy_message);
 
-        let request = ScratchConversionRequest { session, target };
+        let request = StartingConversionRequest { session, target };
         let paths = self.paths.clone();
         let config = self.config.clone();
         let worker_tx = self.worker_tx.clone();
         thread::spawn(move || {
-            super::workers::run_scratch_conversion_job(request, paths, config, worker_tx);
+            super::workers::run_starting_conversion_job(request, paths, config, worker_tx);
         });
         Ok(())
     }
 
-    pub(crate) fn finish_scratch_conversion(&mut self, outcome: ScratchConversionOutcome) {
+    pub(crate) fn finish_starting_conversion(&mut self, outcome: StartingConversionOutcome) {
         let session_id = outcome.session.id.clone();
         if let Some(project) = outcome.new_project.clone()
             && let Some(existing) = self
@@ -564,13 +564,13 @@ impl App {
         }
         if let Err(err) = self.session_store.upsert_session(&outcome.session) {
             self.set_error(format!(
-                "Scratch conversion finished but the agent could not be saved: {err:#}"
+                "Starting promotion finished but the agent could not be saved: {err:#}"
             ));
             return;
         }
         self.update_branch_sync_sessions();
         self.update_pr_sync_sessions();
-        // The converted agent is selected right after this, so it must not
+        // The promoted agent is selected right after this, so it must not
         // stay hidden by a filter.
         self.reset_left_search_state();
         self.rebuild_left_items();
@@ -588,7 +588,7 @@ impl App {
                 quiet: false,
             });
             self.set_busy(format!(
-                "Saving converted project \"{project_name}\" and finishing the scratch conversion..."
+                "Saving promoted project \"{project_name}\" and finishing the starting promotion..."
             ));
         } else {
             let message = outcome.status_message;
@@ -608,9 +608,9 @@ impl App {
             return Ok(());
         }
 
-        if project.is_scratch() {
+        if project.is_starting() {
             self.set_error(
-                "Scratch agents do not use git worktrees. Create a scratch agent or pick a project worktree instead.",
+                "Starting agents do not use git worktrees. Create a starting agent or pick a project worktree instead.",
             );
             return Ok(());
         }
@@ -635,9 +635,9 @@ impl App {
             self.set_error("Select an agent session first to fork.");
             return Ok(());
         };
-        if source_session.is_scratch() {
+        if source_session.is_starting() {
             self.set_error(
-                "Forking a scratch agent is not supported. Create another scratch agent instead.",
+                "Forking a starting agent is not supported. Create another starting agent instead.",
             );
             return Ok(());
         }
@@ -677,9 +677,9 @@ impl App {
             ));
             return Ok(());
         }
-        if project.is_scratch() {
+        if project.is_starting() {
             self.set_error(
-                "Scratch agents are not attached to a repository, so PR agents require a project.",
+                "Starting agents are not attached to a repository, so PR agents require a project.",
             );
             return Ok(());
         }
@@ -794,11 +794,11 @@ impl App {
     }
 
     pub(crate) fn open_name_new_agent_prompt(&mut self, request: CreateAgentRequest) -> Result<()> {
-        // Scratch agents are the cross-repository control surface, so they
+        // Starting agents are the cross-repository control surface, so they
         // default to the orchestrator role: coordinate, inspect read-only, and
         // delegate every code change to a worker. The name prompt's
         // Orchestrator checkbox remains an explicit opt-out.
-        let role = if matches!(&request, CreateAgentRequest::Scratch { .. }) {
+        let role = if matches!(&request, CreateAgentRequest::Starting { .. }) {
             crate::model::AgentRole::Orchestrator
         } else {
             crate::model::AgentRole::Worker
@@ -813,7 +813,7 @@ impl App {
     ) -> Result<()> {
         let initial_name = match &request {
             CreateAgentRequest::NewProject { custom_name, .. }
-            | CreateAgentRequest::Scratch { custom_name, .. }
+            | CreateAgentRequest::Starting { custom_name, .. }
             | CreateAgentRequest::ForkSession { custom_name, .. }
             | CreateAgentRequest::ForkExternalWorktree { custom_name, .. }
             | CreateAgentRequest::SplitOut { custom_name, .. } => custom_name.clone(),
@@ -904,8 +904,8 @@ impl App {
             ));
             return Ok(());
         }
-        if project.is_scratch() {
-            self.set_error("The scratch workspace has no git branches to check out.");
+        if project.is_starting() {
+            self.set_error("The starting folder has no git branches to check out.");
             return Ok(());
         }
         self.set_busy(format!(
@@ -1357,9 +1357,9 @@ impl App {
             ));
             return Ok(());
         }
-        if project.is_scratch() {
+        if project.is_starting() {
             self.set_error(
-                "The scratch workspace is not a git repository, so there is nothing to pull.",
+                "The starting folder is not a git repository, so there is nothing to pull.",
             );
             return Ok(());
         }
@@ -1403,7 +1403,7 @@ impl App {
         self.prompt = PromptState::WorktreeCleanupStart;
         let confirm_key = self.bindings.label_for(Action::Confirm);
         self.set_info(format!(
-            "Cleanup ready. Press {confirm_key} to scan for eligible inactive worktrees and scratch workspaces."
+            "Cleanup ready. Press {confirm_key} to scan for eligible inactive worktrees and starting folders."
         ));
         Ok(())
     }
@@ -1412,7 +1412,7 @@ impl App {
         let sessions = self.sessions.clone();
         let projects = self.projects.clone();
         let worktrees_root = self.paths.worktrees_root.clone();
-        let scratch_root = self.paths.scratch_root();
+        let starting_root = self.paths.starting_root();
         let mut active_session_ids: std::collections::HashSet<String> =
             self.providers.keys().cloned().collect();
         active_session_ids.extend(
@@ -1423,12 +1423,12 @@ impl App {
         );
         let tx = self.worker_tx.clone();
         self.set_busy(
-            "Scanning for inactive yvo-managed worktrees and scratch workspaces eligible for cleanup. The review list will appear when the scan finishes.",
+            "Scanning for inactive yvo-managed worktrees and starting folders eligible for cleanup. The review list will appear when the scan finishes.",
         );
         std::thread::spawn(move || {
             let candidates = build_worktree_cleanup_candidates(
                 &worktrees_root,
-                &scratch_root,
+                &starting_root,
                 &sessions,
                 &projects,
                 &active_session_ids,
@@ -1452,12 +1452,12 @@ impl App {
         };
         if count == 0 {
             self.set_info(
-                "No inactive yvo-managed worktrees or scratch workspaces are old enough for cleanup. Entries are eligible when their latest activity is at least two weeks old and no agent is open.",
+                "No inactive yvo-managed worktrees or starting folders are old enough for cleanup. Entries are eligible when their latest activity is at least two weeks old and no agent is open.",
             );
         } else {
             let confirm_key = self.bindings.label_for(Action::Confirm);
             self.set_warning(format!(
-                "Review {count} inactive worktree(s) or scratch workspace(s). Press Space to toggle selected rows, then {confirm_key} to remove checked entries."
+                "Review {count} inactive worktree(s) or starting folder(s). Press Space to toggle selected rows, then {confirm_key} to remove checked entries."
             ));
         }
     }
@@ -1477,7 +1477,7 @@ impl App {
         );
         build_worktree_cleanup_candidates(
             &self.paths.worktrees_root,
-            &self.paths.scratch_root(),
+            &self.paths.starting_root(),
             &self.sessions,
             &self.projects,
             &active_session_ids,
@@ -1507,7 +1507,7 @@ impl App {
         }
 
         let mut cleanup_jobs = Vec::new();
-        let scratch_root = self.paths.scratch_root();
+        let starting_root = self.paths.starting_root();
         for candidate in candidates {
             if candidate
                 .session_ids
@@ -1516,8 +1516,8 @@ impl App {
             {
                 continue;
             }
-            if candidate.project_id == SCRATCH_PROJECT_ID {
-                cleanup_jobs.push((candidate, scratch_root.to_string_lossy().to_string()));
+            if candidate.project_id == STARTING_PROJECT_ID {
+                cleanup_jobs.push((candidate, starting_root.to_string_lossy().to_string()));
                 continue;
             }
             let Some(project) = self
@@ -1566,12 +1566,12 @@ impl App {
                 for (candidate, project_path) in cleanup_jobs {
                     let worktree_path = candidate.worktree_path.clone();
                     let branch_name = candidate.branch_name.clone();
-                    let result = if candidate.project_id == SCRATCH_PROJECT_ID {
+                    let result = if candidate.project_id == STARTING_PROJECT_ID {
                         let root = std::path::Path::new(&project_path);
                         let path = std::path::Path::new(&worktree_path);
                         if !git::is_under(root, path) {
                             Err(format!(
-                                "scratch workspace {} is outside yvo's scratch root",
+                                "starting folder {} is outside yvo's starting root",
                                 worktree_path
                             ))
                         } else {
@@ -1640,9 +1640,9 @@ impl App {
             self.select_left_target(&target);
         }
 
-        if candidate.project_id == SCRATCH_PROJECT_ID {
+        if candidate.project_id == STARTING_PROJECT_ID {
             self.set_info(format!(
-                "Removed inactive scratch workspace \"{}\".",
+                "Removed inactive starting folder \"{}\".",
                 candidate.branch_name
             ));
             return Ok(());
@@ -1670,7 +1670,7 @@ impl App {
         if self.worktree_cleanup_pending > 0 {
             let remaining = self.worktree_cleanup_pending;
             self.set_busy(format!(
-                "Cleaning up inactive worktrees and scratch workspaces... {remaining} removal(s) remaining."
+                "Cleaning up inactive worktrees and starting folders... {remaining} removal(s) remaining."
             ));
             return;
         }
@@ -1690,7 +1690,7 @@ impl App {
         self.reload_changed_files_quiet();
         if failed_count == 0 {
             self.set_info(format!(
-                "Cleanup complete. Removed {removed_count} inactive worktree(s) or scratch workspace(s)."
+                "Cleanup complete. Removed {removed_count} inactive worktree(s) or starting folder(s)."
             ));
         } else {
             self.set_error(format!(
@@ -1936,10 +1936,10 @@ impl App {
             {
                 // Cursor stays on the row above the deleted agent.
             } else {
-                // Fall back to the project header (or the scratch header when
+                // Fall back to the project header (or the starting header when
                 // the project is gone entirely).
-                let project_target = if session.project_id == SCRATCH_PROJECT_ID {
-                    LeftSelectionTarget::Scratch
+                let project_target = if session.project_id == STARTING_PROJECT_ID {
+                    LeftSelectionTarget::Starting
                 } else {
                     LeftSelectionTarget::Project(session.project_id.clone())
                 };
@@ -1983,8 +1983,8 @@ impl App {
                     ));
                 }
                 (false, false, _) => {
-                    let location_label = if session.is_scratch() {
-                        "Scratch folder"
+                    let location_label = if session.is_starting() {
+                        "Starting folder"
                     } else {
                         "Worktree"
                     };
@@ -2261,9 +2261,9 @@ impl App {
             self.set_error("Select a project first.");
             return Ok(());
         };
-        if project.is_scratch() {
+        if project.is_starting() {
             self.set_error(
-                "Scratch agents use the global default provider. Change the global default or swap an individual scratch agent's provider.",
+                "Starting agents use the global default provider. Change the global default or swap an individual starting agent's provider.",
             );
             return Ok(());
         }
@@ -2339,10 +2339,10 @@ impl App {
             self.set_error("Select a provider first.");
             return Ok(());
         };
-        if prompt.project_id == SCRATCH_PROJECT_ID {
+        if prompt.project_id == STARTING_PROJECT_ID {
             self.prompt = PromptState::None;
             self.set_error(
-                "Scratch agents use the global default provider. Change the global default or swap an individual scratch agent's provider.",
+                "Starting agents use the global default provider. Change the global default or swap an individual starting agent's provider.",
             );
             return Ok(());
         }
@@ -2394,9 +2394,9 @@ impl App {
             self.set_error("Select a project first.");
             return Ok(());
         };
-        if project.is_scratch() {
+        if project.is_starting() {
             self.set_error(
-                "The scratch workspace does not have project-level settings. Toggle auto-reopen on individual scratch agents instead.",
+                "The starting folder does not have project-level settings. Toggle auto-reopen on individual starting agents instead.",
             );
             return Ok(());
         }
@@ -2444,9 +2444,9 @@ impl App {
             self.set_error("Select a project first.");
             return Ok(());
         };
-        if project.is_scratch() {
+        if project.is_starting() {
             self.set_error(
-                "The scratch workspace does not have project-level settings. Create a project first.",
+                "The starting folder does not have project-level settings. Create a project first.",
             );
             return Ok(());
         }
@@ -2479,8 +2479,8 @@ impl App {
         };
         self.prompt = PromptState::None;
         self.input_target = InputTarget::None;
-        if project_id == SCRATCH_PROJECT_ID {
-            self.set_error("The scratch workspace does not support a startup command.");
+        if project_id == STARTING_PROJECT_ID {
+            self.set_error("The starting folder does not support a startup command.");
             return Ok(());
         }
         if !self.projects.iter().any(|project| project.id == project_id) {
@@ -2503,9 +2503,9 @@ impl App {
             self.set_error("Select a project first.");
             return Ok(());
         };
-        if project.is_scratch() {
+        if project.is_starting() {
             self.set_error(
-                "The scratch workspace does not have project-level environment variables. Global environment variables still apply.",
+                "The starting folder does not have project-level environment variables. Global environment variables still apply.",
             );
             return Ok(());
         }
@@ -2579,9 +2579,9 @@ impl App {
         };
         self.prompt = PromptState::None;
         self.input_target = InputTarget::None;
-        if project_id == SCRATCH_PROJECT_ID {
+        if project_id == STARTING_PROJECT_ID {
             self.set_error(
-                "The scratch workspace does not support project-level environment variables.",
+                "The starting folder does not support project-level environment variables.",
             );
             return Ok(());
         }
@@ -2921,9 +2921,9 @@ impl App {
             self.set_error("Select a project first.");
             return Ok(());
         };
-        if project.is_scratch() {
+        if project.is_starting() {
             self.set_error(
-                "The scratch workspace is built in and cannot be removed. Delete individual scratch agents instead.",
+                "The starting folder is built in and cannot be removed. Delete individual starting agents instead.",
             );
             return Ok(());
         }
@@ -2964,9 +2964,9 @@ impl App {
             self.set_error("Select a project first.");
             return Ok(());
         };
-        if project.is_scratch() {
+        if project.is_starting() {
             self.set_error(
-                "The scratch workspace is built in and cannot be deleted. Delete individual scratch agents instead.",
+                "The starting folder is built in and cannot be deleted. Delete individual starting agents instead.",
             );
             return Ok(());
         }
@@ -3284,17 +3284,17 @@ impl App {
                 self.sessions.get(*index).map(|s| s.worktree_path.clone())
             }
             Some(LeftItem::Project(index)) => self.projects.get(*index).map(|p| p.path.clone()),
-            Some(LeftItem::ScratchHeader) => self
+            Some(LeftItem::StartingHeader) | Some(LeftItem::StartingEmpty) => self
                 .projects
                 .iter()
-                .find(|project| project.is_scratch())
+                .find(|project| project.is_starting())
                 .map(|p| p.path.clone()),
             Some(LeftItem::EmptyProjectsSpacer) => None,
             Some(LeftItem::EmptyProjectsSeparator) => None,
             Some(LeftItem::Delegation(_)) => None,
             Some(LeftItem::RelatedSeparator) => None,
             Some(LeftItem::RelatedGroupLabel(_)) => None,
-            Some(LeftItem::ScratchSeparator) => None,
+            Some(LeftItem::StartingSeparator) => None,
             None => None,
         };
         match path {
@@ -3776,7 +3776,7 @@ fn parse_github_pull_url_parts(input: &str) -> Option<(String, String)> {
 
 fn build_worktree_cleanup_candidates(
     worktrees_root: &Path,
-    scratch_root: &Path,
+    starting_root: &Path,
     sessions: &[AgentSession],
     projects: &[Project],
     active_session_ids: &std::collections::HashSet<String>,
@@ -3834,7 +3834,7 @@ fn build_worktree_cleanup_candidates(
     }
 
     let mut orphan_worktree_paths = std::collections::HashSet::new();
-    for project in projects.iter().filter(|project| !project.is_scratch()) {
+    for project in projects.iter().filter(|project| !project.is_starting()) {
         let Ok(worktrees) = git::list_worktrees(std::path::Path::new(&project.path)) else {
             continue;
         };
@@ -3868,10 +3868,10 @@ fn build_worktree_cleanup_candidates(
         }
     }
 
-    // Scratch workspaces have no git metadata, so use the newest file
+    // Starting folders have no git metadata, so use the newest file
     // modification time as their activity signal. Only folders that are no
     // longer referenced by a session are eligible.
-    if let Ok(entries) = std::fs::read_dir(scratch_root) {
+    if let Ok(entries) = std::fs::read_dir(starting_root) {
         for entry in entries.flatten() {
             let path = entry.path();
             if !path.is_dir() {
@@ -3890,12 +3890,12 @@ fn build_worktree_cleanup_candidates(
             let branch_name = path
                 .file_name()
                 .and_then(|part| part.to_str())
-                .unwrap_or("scratch")
+                .unwrap_or("starting")
                 .to_string();
             candidates.push(WorktreeCleanupCandidate {
                 session_ids: Vec::new(),
-                project_id: SCRATCH_PROJECT_ID.to_string(),
-                project_name: SCRATCH_PROJECT_NAME.to_string(),
+                project_id: STARTING_PROJECT_ID.to_string(),
+                project_name: STARTING_PROJECT_NAME.to_string(),
                 branch_name,
                 worktree_path: path.to_string_lossy().to_string(),
                 last_commit_at: last_activity,
@@ -4052,7 +4052,7 @@ mod tests {
             terminal_return_to_list: false,
             terminal_counter: 0,
             create_agent_in_flight: false,
-            scratch_conversion_in_flight: false,
+            starting_conversion_in_flight: false,
             agent_launches_in_flight: std::collections::HashSet::new(),
             pulls_in_flight: std::collections::HashSet::new(),
             rebases_in_flight: std::collections::HashSet::new(),
@@ -4612,51 +4612,51 @@ mod tests {
         }
     }
 
-    fn make_scratch_project() -> Project {
-        let mut project = make_project(SCRATCH_PROJECT_ID, "claude");
-        project.name = SCRATCH_PROJECT_NAME.to_string();
-        project.path = "/tmp/yvo-scratch".to_string();
+    fn make_starting_project() -> Project {
+        let mut project = make_project(STARTING_PROJECT_ID, "claude");
+        project.name = STARTING_PROJECT_NAME.to_string();
+        project.path = "/tmp/yvo-starting".to_string();
         project.leading_branch = None;
         project.current_branch = String::new();
         project
     }
 
     #[test]
-    fn cleanup_includes_only_unreferenced_scratch_workspaces() {
+    fn cleanup_includes_only_unreferenced_starting_workspaces() {
         let mut app = test_app_with_sessions(Vec::new(), Vec::new());
-        let scratch_root = app.paths.scratch_root();
-        std::fs::create_dir_all(&scratch_root).expect("scratch root");
-        let orphan = scratch_root.join("orphan");
-        let referenced = scratch_root.join("referenced");
+        let starting_root = app.paths.starting_root();
+        std::fs::create_dir_all(&starting_root).expect("starting root");
+        let orphan = starting_root.join("orphan");
+        let referenced = starting_root.join("referenced");
         std::fs::create_dir_all(&orphan).expect("orphan dir");
         std::fs::create_dir_all(&referenced).expect("referenced dir");
         std::fs::write(orphan.join("note.txt"), "old\n").expect("orphan file");
 
-        let mut session = make_session("scratch-session", "claude", &referenced.to_string_lossy());
-        session.project_id = SCRATCH_PROJECT_ID.to_string();
+        let mut session = make_session("starting-session", "claude", &referenced.to_string_lossy());
+        session.project_id = STARTING_PROJECT_ID.to_string();
         app.sessions.push(session);
 
         let now = Utc::now() + chrono::Duration::days(30);
         let candidates = app.worktree_cleanup_candidates(now);
 
-        let scratch_candidates = candidates
+        let starting_candidates = candidates
             .iter()
-            .filter(|candidate| candidate.project_id == SCRATCH_PROJECT_ID)
+            .filter(|candidate| candidate.project_id == STARTING_PROJECT_ID)
             .collect::<Vec<_>>();
-        assert_eq!(scratch_candidates.len(), 1);
-        assert_eq!(scratch_candidates[0].branch_name, "orphan");
+        assert_eq!(starting_candidates.len(), 1);
+        assert_eq!(starting_candidates[0].branch_name, "orphan");
         assert_eq!(
-            scratch_candidates[0].worktree_path,
+            starting_candidates[0].worktree_path,
             orphan.to_string_lossy()
         );
     }
 
     #[test]
-    fn cleanup_removes_unreferenced_scratch_workspaces() {
+    fn cleanup_removes_unreferenced_starting_workspaces() {
         let mut app = test_app_with_sessions(Vec::new(), Vec::new());
-        let scratch_root = app.paths.scratch_root();
-        std::fs::create_dir_all(&scratch_root).expect("scratch root");
-        let orphan = scratch_root.join("orphan");
+        let starting_root = app.paths.starting_root();
+        std::fs::create_dir_all(&starting_root).expect("starting root");
+        let orphan = starting_root.join("orphan");
         std::fs::create_dir_all(&orphan).expect("orphan dir");
         std::fs::write(orphan.join("note.txt"), "old\n").expect("orphan file");
 
@@ -4674,7 +4674,7 @@ mod tests {
         assert_eq!(app.worktree_cleanup_pending, 0);
         assert!(
             !orphan.exists(),
-            "cleanup should remove the scratch workspace"
+            "cleanup should remove the starting folder"
         );
         assert!(matches!(
             app.prompt,
@@ -4686,58 +4686,76 @@ mod tests {
         ));
         assert_eq!(
             app.status.message(),
-            "Cleanup complete. Removed 1 inactive worktree(s) or scratch workspace(s)."
+            "Cleanup complete. Removed 1 inactive worktree(s) or starting folder(s)."
         );
     }
 
     #[test]
-    fn new_agent_on_scratch_header_opens_scratch_name_prompt() {
-        let mut app = test_app_with_sessions(Vec::new(), vec![make_scratch_project()]);
+    fn new_agent_on_starting_header_opens_starting_name_prompt() {
+        let mut app = test_app_with_sessions(Vec::new(), vec![make_starting_project()]);
         app.rebuild_left_items();
         app.selected_left = app
             .left_items()
             .iter()
-            .position(|item| matches!(item, LeftItem::ScratchHeader))
-            .expect("scratch header");
+            .position(|item| matches!(item, LeftItem::StartingHeader))
+            .expect("starting header");
 
         app.create_agent_for_selected_project()
-            .expect("scratch prompt should open");
+            .expect("starting prompt should open");
 
         match &app.prompt {
             PromptState::NameNewAgent { request, .. } => {
-                assert!(matches!(request, CreateAgentRequest::Scratch { .. }));
+                assert!(matches!(request, CreateAgentRequest::Starting { .. }));
             }
-            other => panic!("expected scratch name prompt, got {other:?}"),
+            other => panic!("expected starting name prompt, got {other:?}"),
         }
     }
 
     #[test]
-    fn scratch_agent_name_prompt_defaults_to_orchestrator_and_can_opt_out() {
-        let mut app = test_app_with_sessions(Vec::new(), vec![make_scratch_project()]);
+    fn starting_agent_name_prompt_defaults_to_orchestrator_with_no_opt_out() {
+        let mut app = test_app_with_sessions(Vec::new(), vec![make_starting_project()]);
 
-        app.create_scratch_agent()
-            .expect("scratch prompt should open");
+        app.create_starting_agent()
+            .expect("starting prompt should open");
 
         match &app.prompt {
             PromptState::NameNewAgent { request, role, .. } => {
-                assert!(matches!(request, CreateAgentRequest::Scratch { .. }));
+                assert!(matches!(request, CreateAgentRequest::Starting { .. }));
                 assert!(
                     role.is_orchestrator(),
-                    "scratch agents should default to the orchestrator role"
+                    "starting agents should default to the orchestrator role"
                 );
             }
-            other => panic!("expected scratch name prompt, got {other:?}"),
+            other => panic!("expected starting name prompt, got {other:?}"),
         }
 
-        // The Orchestrator checkbox stays functional as an explicit opt-out, so
-        // unchecking it creates a scratch worker that edits its workspace.
+        // The orchestrator role is a property of Starting Point, so Tab skips
+        // the hidden checkbox and Space cannot flip the role.
         app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
-            .expect("tab focuses the orchestrator checkbox");
+            .expect("tab focuses the randomized-name checkbox");
+        match &app.prompt {
+            PromptState::NameNewAgent { focus, .. } => assert_eq!(
+                *focus,
+                NameNewAgentFocus::RandomizedNameCheckbox,
+                "the hidden orchestrator checkbox must not receive focus"
+            ),
+            other => panic!("expected starting name prompt, got {other:?}"),
+        }
         app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))
             .expect("space toggles the focused checkbox");
         match &app.prompt {
-            PromptState::NameNewAgent { role, .. } => assert!(!role.is_orchestrator()),
-            other => panic!("expected scratch name prompt, got {other:?}"),
+            PromptState::NameNewAgent { role, focus, .. } => {
+                assert!(
+                    role.is_orchestrator(),
+                    "a starting agent must stay an orchestrator"
+                );
+                assert_eq!(
+                    *focus,
+                    NameNewAgentFocus::Input,
+                    "toggling should return focus to the name input"
+                );
+            }
+            other => panic!("expected starting name prompt, got {other:?}"),
         }
     }
 
@@ -4767,29 +4785,29 @@ mod tests {
     }
 
     #[test]
-    fn convert_scratch_prompt_defaults_into_the_project_start_directory() {
+    fn convert_starting_prompt_defaults_into_the_project_start_directory() {
         let dir = tempdir().expect("tempdir");
         let projects_dir = dir.path().join("projects");
         std::fs::create_dir_all(&projects_dir).expect("projects dir");
 
-        let scratch_project = make_scratch_project();
-        let mut session = make_session("scratch-1", "claude", "/tmp/yvo-scratch/scratch-1");
-        session.project_id = scratch_project.id.clone();
+        let starting_project = make_starting_project();
+        let mut session = make_session("starting-1", "claude", "/tmp/yvo-starting/starting-1");
+        session.project_id = starting_project.id.clone();
         session.title = Some("Notes".to_string());
-        let mut app = test_app_with_sessions(vec![session], vec![scratch_project]);
+        let mut app = test_app_with_sessions(vec![session], vec![starting_project]);
         app.config.defaults.start_directory = Some(projects_dir.to_string_lossy().to_string());
         app.rebuild_left_items();
         app.selected_left = app
             .left_items()
             .iter()
             .position(|item| matches!(item, LeftItem::Session(_)))
-            .expect("scratch session row");
+            .expect("starting session row");
 
-        app.open_convert_scratch_to_project_prompt()
+        app.open_convert_starting_to_project_prompt()
             .expect("convert prompt opens");
 
         match &app.prompt {
-            PromptState::ConvertScratchToProject { input, .. } => {
+            PromptState::PromoteStartingPoint { input, .. } => {
                 assert_eq!(
                     PathBuf::from(&input.text),
                     projects_dir.join("Notes"),
@@ -4826,24 +4844,24 @@ mod tests {
     }
 
     #[test]
-    fn toggling_from_a_scratch_session_row_collapses_the_scratch_group() {
+    fn toggling_from_a_starting_session_row_collapses_the_starting_group() {
         let project = make_project("project-1", "claude");
-        let mut session = make_session("scratch-1", "claude", "/tmp/yvo-scratch/scratch-1");
-        session.project_id = SCRATCH_PROJECT_ID.to_string();
-        let mut app = test_app_with_sessions(vec![session], vec![project, make_scratch_project()]);
+        let mut session = make_session("starting-1", "claude", "/tmp/yvo-starting/starting-1");
+        session.project_id = STARTING_PROJECT_ID.to_string();
+        let mut app = test_app_with_sessions(vec![session], vec![project, make_starting_project()]);
         app.rebuild_left_items();
         app.selected_left = app
             .left_items()
             .iter()
-            .position(|item| matches!(item, LeftItem::Session(index) if app.sessions[*index].is_scratch()))
-            .expect("scratch session row");
+            .position(|item| matches!(item, LeftItem::Session(index) if app.sessions[*index].is_starting()))
+            .expect("starting session row");
 
         app.toggle_collapse_selected_project();
 
-        assert!(app.collapsed_projects.contains(SCRATCH_PROJECT_ID));
+        assert!(app.collapsed_projects.contains(STARTING_PROJECT_ID));
         assert!(matches!(
             app.left_items().get(app.selected_left),
-            Some(LeftItem::ScratchHeader)
+            Some(LeftItem::StartingHeader)
         ));
     }
 
@@ -4968,7 +4986,7 @@ mod tests {
         assert!(matches!(app.prompt, PromptState::WorktreeCleanupStart));
         assert_eq!(
             app.status.message(),
-            "Cleanup ready. Press Enter to scan for eligible inactive worktrees and scratch workspaces."
+            "Cleanup ready. Press Enter to scan for eligible inactive worktrees and starting folders."
         );
     }
 
@@ -5027,7 +5045,7 @@ mod tests {
         assert!(selected.is_empty());
         assert_eq!(
             app.status.message(),
-            "No inactive yvo-managed worktrees or scratch workspaces are old enough for cleanup. Entries are eligible when their latest activity is at least two weeks old and no agent is open."
+            "No inactive yvo-managed worktrees or starting folders are old enough for cleanup. Entries are eligible when their latest activity is at least two weeks old and no agent is open."
         );
     }
 
@@ -5178,7 +5196,7 @@ mod tests {
         ));
         assert_eq!(
             app.status.message(),
-            "Cleanup complete. Removed 1 inactive worktree(s) or scratch workspace(s)."
+            "Cleanup complete. Removed 1 inactive worktree(s) or starting folder(s)."
         );
     }
 
@@ -5278,7 +5296,7 @@ mod tests {
         }
         assert_eq!(
             app.status.message(),
-            "Cleanup complete. Removed 45 inactive worktree(s) or scratch workspace(s)."
+            "Cleanup complete. Removed 45 inactive worktree(s) or starting folder(s)."
         );
     }
 
@@ -6521,9 +6539,9 @@ mod tests {
     }
 
     #[test]
-    fn scratch_orchestrator_pr_section_rolls_up_mission_prs() {
+    fn starting_orchestrator_pr_section_rolls_up_mission_prs() {
         let app = mission_app_with_child_pr(
-            crate::model::SCRATCH_PROJECT_ID,
+            crate::model::STARTING_PROJECT_ID,
             vec![make_project("project-1", "codex")],
         );
 
@@ -6531,7 +6549,7 @@ mod tests {
         assert!(
             rows.iter()
                 .any(|row| row.key.number == 42 && row.is_related),
-            "a scratch orchestrator should still list mission PRs: {rows:?}"
+            "a starting orchestrator should still list mission PRs: {rows:?}"
         );
     }
 
@@ -6592,12 +6610,12 @@ mod tests {
     }
 
     #[test]
-    fn scratch_orchestrator_renders_mission_prs_above_the_scratch_pane() {
-        let mut scratch = make_project(crate::model::SCRATCH_PROJECT_ID, "codex");
-        scratch.name = crate::model::SCRATCH_PROJECT_NAME.to_string();
+    fn starting_orchestrator_renders_mission_prs_above_the_starting_pane() {
+        let mut starting = make_project(crate::model::STARTING_PROJECT_ID, "codex");
+        starting.name = crate::model::STARTING_PROJECT_NAME.to_string();
         let mut app = mission_app_with_child_pr(
-            crate::model::SCRATCH_PROJECT_ID,
-            vec![scratch, make_project("project-1", "codex")],
+            crate::model::STARTING_PROJECT_ID,
+            vec![starting, make_project("project-1", "codex")],
         );
         app.rebuild_left_items();
         app.select_left_target(&crate::app::LeftSelectionTarget::Session(
@@ -6605,16 +6623,24 @@ mod tests {
         ));
         assert!(
             !app.right_pane_hidden(),
-            "mission PRs should reveal the scratch right pane"
+            "mission PRs should reveal the starting right pane"
         );
 
         let rows = render_rows(&mut app, 120, 40);
         let pr_row = row_containing(&rows, "Pull Requests (1)")
-            .expect("PR section title for scratch mission");
-        let scratch_row = row_containing(&rows, "Scratch Agent").expect("scratch pane title");
+            .expect("PR section title for starting mission");
+        let starting_row =
+            row_containing(&rows, "This agent runs outside").expect("starting pane body");
+        let mission_row = row_containing(&rows, "Mission agents: 1").expect("mission summary");
+        let repositories_row = row_containing(&rows, "Repositories:").expect("repository summary");
         assert!(
-            pr_row < scratch_row,
-            "mission PRs should render above the scratch pane:\n{}",
+            starting_row < mission_row && mission_row < repositories_row,
+            "the mission summary should render inside the starting pane:\n{}",
+            rows.join("\n")
+        );
+        assert!(
+            pr_row < starting_row,
+            "mission PRs should render above the starting pane:\n{}",
             rows.join("\n")
         );
     }

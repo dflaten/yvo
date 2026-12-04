@@ -11,9 +11,9 @@ pub enum Action {
     ToggleProject,
     SearchProjects,
     NewAgent,
-    NewScratchAgent,
-    ConvertScratchToProject,
-    MoveScratchToProject,
+    NewStartingAgent,
+    PromoteStartingPoint,
+    AttachStartingPoint,
     NewAgentFromPr,
     NewAgentFromWorktree,
     ForkAgent,
@@ -226,9 +226,9 @@ impl Action {
             Action::ToggleProject => "toggle_project",
             Action::SearchProjects => "search_projects",
             Action::NewAgent => "new_agent",
-            Action::NewScratchAgent => "new_scratch_agent",
-            Action::ConvertScratchToProject => "convert_scratch_to_project",
-            Action::MoveScratchToProject => "move_scratch_to_project",
+            Action::NewStartingAgent => "new_starting_agent",
+            Action::PromoteStartingPoint => "promote_starting_point",
+            Action::AttachStartingPoint => "attach_starting_point",
             Action::NewAgentFromPr => "new_agent_from_pr",
             Action::NewAgentFromWorktree => "new_agent_from_worktree",
             Action::ForkAgent => "fork_agent",
@@ -343,14 +343,14 @@ impl Action {
             Action::ToggleProject => "Collapse or expand the selected project.",
             Action::SearchProjects => "Filter the projects and agents shown in the left sidebar.",
             Action::NewAgent => "Create a new agent session (worktree).",
-            Action::NewScratchAgent => {
-                "Create an agent in the built-in scratch workspace without attaching it to a project or git repository."
+            Action::NewStartingAgent => {
+                "Create an agent in the built-in Starting Point section without attaching it to a project or git repository."
             }
-            Action::ConvertScratchToProject => {
-                "Convert the selected scratch agent into a new project with its own git repository and managed worktree."
+            Action::PromoteStartingPoint => {
+                "Promote the selected starting agent into a new project with its own git repository and managed worktree."
             }
-            Action::MoveScratchToProject => {
-                "Copy the selected scratch agent's work into a new worktree of an existing project."
+            Action::AttachStartingPoint => {
+                "Copy the selected starting agent's work into a new worktree of an existing project."
             }
             Action::NewAgentFromPr => "Create a new agent session from a GitHub pull request.",
             Action::NewAgentFromWorktree => "Create a new agent from an existing git worktree.",
@@ -379,7 +379,7 @@ impl Action {
             }
             Action::ReconnectAgent => "Restart the CLI for the selected agent.",
             Action::DeleteSession => {
-                "Delete the selected agent session. Its worktree or scratch folder is preserved on disk."
+                "Delete the selected agent session. Its worktree or starting folder is preserved on disk."
             }
             Action::DeleteTerminal => "Delete the selected companion terminal.",
             Action::InteractAgent => "Start a prompt turn for the agent.",
@@ -479,7 +479,7 @@ impl Action {
             }
             Action::ToggleAgentAutoReopen => "Toggle startup auto-reopen for the selected agent.",
             Action::CleanupWorktrees => {
-                "Permanently remove inactive yvo-managed worktrees and unreferenced scratch workspaces older than two weeks."
+                "Permanently remove inactive yvo-managed worktrees and unreferenced starting folders older than two weeks."
             }
             Action::ConfigureStartupCommand => {
                 "Configure the selected project's startup command for newly created agents."
@@ -540,8 +540,8 @@ impl Action {
             | Action::ReconnectAgent
             | Action::DeleteSession
             | Action::DeleteTerminal => Some("Projects pane"),
-            Action::NewAgentFromPr | Action::NewScratchAgent => None,
-            Action::ConvertScratchToProject | Action::MoveScratchToProject => None,
+            Action::NewAgentFromPr | Action::NewStartingAgent => None,
+            Action::PromoteStartingPoint | Action::AttachStartingPoint => None,
             Action::ExitInteractive
             | Action::OpenMacroBar
             | Action::PasteSelectionToTerminal
@@ -757,36 +757,36 @@ pub const BINDING_DEFS: &[BindingDef] = &[
         }),
     },
     BindingDef {
-        action: Action::NewScratchAgent,
+        action: Action::NewStartingAgent,
         default_keys: &[],
         scopes: &[],
         help: None,
         hint_contexts: &[],
         palette: Some(PaletteEntry {
-            name: "new-scratch-agent",
-            description: "Create an agent not attached to any project (ad-hoc scratch workspace)",
+            name: "new-starting-agent",
+            description: "Create an orchestrator in Starting Point, not attached to any project",
         }),
     },
     BindingDef {
-        action: Action::ConvertScratchToProject,
+        action: Action::PromoteStartingPoint,
         default_keys: &[],
         scopes: &[],
         help: None,
         hint_contexts: &[],
         palette: Some(PaletteEntry {
-            name: "convert-scratch-to-project",
-            description: "Convert the selected scratch agent into a new project",
+            name: "promote-starting-point",
+            description: "Promote the selected starting agent into a new project",
         }),
     },
     BindingDef {
-        action: Action::MoveScratchToProject,
+        action: Action::AttachStartingPoint,
         default_keys: &[],
         scopes: &[],
         help: None,
         hint_contexts: &[],
         palette: Some(PaletteEntry {
-            name: "move-scratch-to-project",
-            description: "Move the selected scratch agent's work into an existing project",
+            name: "attach-starting-point",
+            description: "Move the selected starting agent's work into an existing project",
         }),
     },
     BindingDef {
@@ -913,7 +913,7 @@ pub const BINDING_DEFS: &[BindingDef] = &[
         hint_contexts: &[],
         palette: Some(PaletteEntry {
             name: "cleanup-worktrees",
-            description: "Permanently remove inactive worktrees and unreferenced scratch workspaces",
+            description: "Permanently remove inactive worktrees and unreferenced starting folders",
         }),
     },
     BindingDef {
@@ -2201,6 +2201,17 @@ pub struct RuntimeBindings {
     format: KeyCombinationFormat,
 }
 
+/// Config keys that used to name the Starting Point actions before the rename.
+/// Keep reading them so an existing config keeps working.
+fn legacy_config_name(action: Action) -> Option<&'static str> {
+    match action {
+        Action::NewStartingAgent => Some("new_scratch_agent"),
+        Action::PromoteStartingPoint => Some("convert_scratch_to_project"),
+        Action::AttachStartingPoint => Some("move_scratch_to_project"),
+        _ => None,
+    }
+}
+
 impl RuntimeBindings {
     /// Build runtime bindings from a [`KeysConfig`].
     /// Parses key strings from the config, falling back to defaults for
@@ -2209,7 +2220,10 @@ impl RuntimeBindings {
         Self::new(
             |action| {
                 let config_name = action.config_name();
-                match keys.bindings.get(config_name) {
+                let configured = keys.bindings.get(config_name).or_else(|| {
+                    legacy_config_name(action).and_then(|legacy| keys.bindings.get(legacy))
+                });
+                match configured {
                     Some(key_strs) => key_strs
                         .iter()
                         .filter_map(|s| crokey::parse(&normalize_key_string(s)).ok())
@@ -2836,12 +2850,12 @@ mod tests {
     }
 
     #[test]
-    fn scratch_actions_are_available_in_the_palette() {
+    fn starting_actions_are_available_in_the_palette() {
         let bindings = default_bindings();
         for name in [
-            "new-scratch-agent",
-            "convert-scratch-to-project",
-            "move-scratch-to-project",
+            "new-starting-agent",
+            "promote-starting-point",
+            "attach-starting-point",
         ] {
             let names: Vec<&str> = bindings
                 .filtered_palette(name)
@@ -3052,6 +3066,22 @@ mod tests {
             .filter_map(|binding| binding.palette_name)
             .collect::<Vec<_>>();
         assert!(names.contains(&"reload-config"));
+    }
+
+    #[test]
+    fn legacy_starting_config_names_are_recognized() {
+        assert_eq!(
+            legacy_config_name(Action::NewStartingAgent),
+            Some("new_scratch_agent")
+        );
+        assert_eq!(
+            legacy_config_name(Action::PromoteStartingPoint),
+            Some("convert_scratch_to_project")
+        );
+        assert_eq!(
+            legacy_config_name(Action::AttachStartingPoint),
+            Some("move_scratch_to_project")
+        );
     }
 
     #[test]

@@ -91,10 +91,10 @@ impl App {
                 } => {
                     self.finish_delegation_integration(request_id, delegation_id, result);
                 }
-                WorkerEvent::ScratchConversionCompleted { result } => {
-                    self.scratch_conversion_in_flight = false;
+                WorkerEvent::StartingConversionCompleted { result } => {
+                    self.starting_conversion_in_flight = false;
                     match *result {
-                        Ok(outcome) => self.finish_scratch_conversion(outcome),
+                        Ok(outcome) => self.finish_starting_conversion(outcome),
                         Err(message) => self.set_error(message),
                     }
                 }
@@ -2361,8 +2361,8 @@ impl App {
                     return Err("Its project is no longer registered.".to_string());
                 }
                 if !Path::new(&entry.session.worktree_path).is_dir() {
-                    return Err(if entry.session.is_scratch() {
-                        "Its scratch workspace no longer exists (the cleanup workflow may have removed it).".to_string()
+                    return Err(if entry.session.is_starting() {
+                        "Its starting folder no longer exists (the cleanup workflow may have removed it).".to_string()
                     } else {
                         "Its worktree no longer exists.".to_string()
                     });
@@ -2413,7 +2413,7 @@ impl App {
         for project in self
             .projects
             .iter()
-            .filter(|project| !project.path_missing && !project.is_scratch())
+            .filter(|project| !project.path_missing && !project.is_starting())
         {
             let project = project.clone();
             let worker_tx = self.worker_tx.clone();
@@ -2604,7 +2604,7 @@ impl App {
         let entries = self
             .sessions
             .iter()
-            .filter(|session| !session.is_scratch())
+            .filter(|session| !session.is_starting())
             .map(|s| PrSyncEntry {
                 session_id: s.id.clone(),
                 branch_name: s.branch_name.clone(),
@@ -3220,14 +3220,14 @@ pub(crate) fn run_pr_link_job(
 
 type CreateAgentWorktreeResult = (String, String, String, PathBuf, bool, Option<String>, bool);
 
-/// Create a unique scratch workspace directory for `requested`. Existing
+/// Create a unique starting folder directory for `requested`. Existing
 /// folders are preserved and skipped, so converting or deleting an agent never
 /// makes a future agent silently reuse old files.
-fn create_scratch_workspace(paths: &YvoPaths, requested: &str) -> Result<(String, PathBuf)> {
-    let root = paths.scratch_root();
+fn create_starting_workspace(paths: &YvoPaths, requested: &str) -> Result<(String, PathBuf)> {
+    let root = paths.starting_root();
     fs::create_dir_all(&root)
         .map_err(|err| anyhow::anyhow!("failed to create {}: {err}", root.display()))?;
-    let base = scratch_workspace_dir_name(requested);
+    let base = starting_workspace_dir_name(requested);
     for attempt in 1..=999u16 {
         let name = if attempt == 1 {
             base.clone()
@@ -3240,14 +3240,14 @@ fn create_scratch_workspace(paths: &YvoPaths, requested: &str) -> Result<(String
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => {
                 return Err(anyhow::anyhow!(
-                    "failed to create scratch workspace {}: {err}",
+                    "failed to create starting folder {}: {err}",
                     path.display()
                 ));
             }
         }
     }
     Err(anyhow::anyhow!(
-        "could not find an available scratch workspace name for \"{requested}\""
+        "could not find an available starting folder name for \"{requested}\""
     ))
 }
 
@@ -3397,7 +3397,7 @@ fn create_agent_worktree_from_existing_request(
             ))
         }
         CreateAgentRequest::NewProject { .. }
-        | CreateAgentRequest::Scratch { .. }
+        | CreateAgentRequest::Starting { .. }
         | CreateAgentRequest::PullRequest { .. }
         | CreateAgentRequest::ForkSession { .. }
         | CreateAgentRequest::SplitOut { .. } => None,
@@ -3414,6 +3414,13 @@ pub(crate) fn run_create_agent_job(
     term_size: (u16, u16),
     role: crate::model::AgentRole,
 ) {
+    // Starting Point is the coordinate-only entry point. Enforce the role here
+    // too so no caller can create a starting worker by mistake.
+    let role = if matches!(&request, CreateAgentRequest::Starting { .. }) {
+        crate::model::AgentRole::Orchestrator
+    } else {
+        role
+    };
     let source_pr = match &request {
         CreateAgentRequest::PullRequest {
             host,
@@ -3648,35 +3655,35 @@ pub(crate) fn run_create_agent_job(
                 None,
             )
         }
-        CreateAgentRequest::Scratch {
+        CreateAgentRequest::Starting {
             project,
             custom_name,
         } => {
             let Some(custom_name) = custom_name else {
                 let _ = worker_tx.send(WorkerEvent::CreateAgentFailed(
-                    "Creating a scratch agent requires choosing a name first.".to_string(),
+                    "Creating a starting agent requires choosing a name first.".to_string(),
                 ));
                 return;
             };
             let provider = project.default_provider.clone();
             let _ = worker_tx.send(WorkerEvent::CreateAgentProgress(format!(
-                "Creating scratch workspace \"{custom_name}\"..."
+                "Creating starting folder \"{custom_name}\"..."
             )));
             let (workspace_name, worktree_path) =
-                match create_scratch_workspace(&paths, &custom_name) {
+                match create_starting_workspace(&paths, &custom_name) {
                     Ok(result) => result,
                     Err(err) => {
                         logger::error(&format!(
-                            "scratch workspace creation failed for {custom_name}: {err:#}"
+                            "starting folder creation failed for {custom_name}: {err:#}"
                         ));
                         let _ = worker_tx.send(WorkerEvent::CreateAgentFailed(format!(
-                            "Failed to create scratch workspace \"{custom_name}\": {err:#}"
+                            "Failed to create starting folder \"{custom_name}\": {err:#}"
                         )));
                         return;
                     }
                 };
             let status_message = format!(
-                "Created {} scratch agent \"{}\" at {}. It is not attached to a git repository; convert it to a project when the work is ready.",
+                "Created {} starting agent \"{}\" at {}. It is not attached to a git repository; promote it to a project when the work finds a home.",
                 provider.as_str(),
                 custom_name,
                 worktree_path.display(),
@@ -4064,7 +4071,7 @@ pub(crate) fn run_create_agent_job(
                 Path::new(&session.worktree_path),
                 &session.branch_name,
             );
-        } else if project.is_scratch() {
+        } else if project.is_starting() {
             let _ = fs::remove_dir(Path::new(&session.worktree_path));
         }
         let _ = worker_tx.send(WorkerEvent::CreateAgentFailed(message));
@@ -4078,7 +4085,7 @@ pub(crate) fn run_create_agent_job(
                 Path::new(&session.worktree_path),
                 &session.branch_name,
             );
-        } else if project.is_scratch() {
+        } else if project.is_starting() {
             let _ = fs::remove_dir(Path::new(&session.worktree_path));
         }
         let _ = worker_tx.send(WorkerEvent::CreateAgentFailed(hint));
@@ -4090,7 +4097,7 @@ pub(crate) fn run_create_agent_job(
             env
         }
         Err(err) => {
-            if project.is_scratch() {
+            if project.is_starting() {
                 let _ = fs::remove_dir(Path::new(&session.worktree_path));
             }
             let _ = worker_tx.send(WorkerEvent::CreateAgentFailed(format!(
@@ -4154,6 +4161,15 @@ pub(crate) fn run_create_agent_job(
     let _ = worker_tx.send(WorkerEvent::CreateAgentProgress(launch_message));
     // crossterm::terminal::size() returns (cols, rows).
     let (cols, rows) = term_size;
+    let handoff_prompt = if role.is_orchestrator() {
+        Some(if project.is_starting() {
+            super::control::starting_orchestrator_contract_prompt()
+        } else {
+            super::control::orchestrator_contract_prompt()
+        })
+    } else {
+        None
+    };
     let request = AgentLaunchRequest {
         session,
         provider_config: provider_cfg,
@@ -4171,9 +4187,7 @@ pub(crate) fn run_create_agent_job(
             startup_result,
             request_id: None,
             focus_on_ready: true,
-            handoff_prompt: role
-                .is_orchestrator()
-                .then(super::control::orchestrator_contract_prompt),
+            handoff_prompt,
             project_added: false,
             delegation_id: None,
         },
@@ -4181,7 +4195,7 @@ pub(crate) fn run_create_agent_job(
     run_agent_launch_job(request, worker_tx);
 }
 
-fn unique_scratch_branch(
+fn unique_starting_branch(
     repo_path: &Path,
     worktrees_root: &Path,
     project_name: &str,
@@ -4199,7 +4213,7 @@ fn unique_scratch_branch(
     }
 }
 
-fn converted_scratch_session(
+fn converted_starting_session(
     mut session: AgentSession,
     project: &Project,
     worktree_path: PathBuf,
@@ -4216,41 +4230,43 @@ fn converted_scratch_session(
     session
 }
 
-pub(crate) fn run_scratch_conversion_job(
-    request: ScratchConversionRequest,
+pub(crate) fn run_starting_conversion_job(
+    request: StartingConversionRequest,
     paths: YvoPaths,
     config: Config,
     worker_tx: Sender<WorkerEvent>,
 ) {
-    let ScratchConversionRequest { session, target } = request;
-    if !session.is_scratch() {
-        let _ = worker_tx.send(WorkerEvent::ScratchConversionCompleted {
-            result: Box::new(Err("Only scratch agents can be converted.".to_string())),
+    let StartingConversionRequest { session, target } = request;
+    if !session.is_starting() {
+        let _ = worker_tx.send(WorkerEvent::StartingConversionCompleted {
+            result: Box::new(Err(
+                "Only starting agents can be promoted or attached.".to_string()
+            )),
         });
         return;
     }
-    let scratch_path = PathBuf::from(&session.worktree_path);
-    let scratch_label = session
+    let starting_path = PathBuf::from(&session.worktree_path);
+    let starting_label = session
         .title
         .clone()
         .unwrap_or_else(|| session.branch_name.clone());
     let result = match target {
-        ScratchConversionTarget::NewProject { destination } => {
+        StartingConversionTarget::NewProject { destination } => {
             let _ = worker_tx.send(WorkerEvent::CreateAgentProgress(format!(
                 "Preparing new project at {}...",
                 destination.display()
             )));
             let destination_existed = destination.exists();
-            let outcome = prepare_new_project_from_scratch(
+            let outcome = prepare_new_project_from_starting(
                 &paths,
-                &scratch_path,
+                &starting_path,
                 &destination,
                 &config,
             )
             .and_then(|project| {
-                    let base_name = scratch_label.clone();
-                    let branch_base = scratch_workspace_dir_name(&base_name);
-                    let branch_name = unique_scratch_branch(
+                    let base_name = starting_label.clone();
+                    let branch_base = starting_workspace_dir_name(&base_name);
+                    let branch_name = unique_starting_branch(
                         &destination,
                         &paths.worktrees_root,
                         &project.name,
@@ -4268,18 +4284,18 @@ pub(crate) fn run_scratch_conversion_job(
                         Some(&branch_name),
                     )?;
                     let _ = worker_tx.send(WorkerEvent::CreateAgentProgress(format!(
-                        "Copying scratch files into worktree \"{}\"...",
+                        "Copying starting files into worktree \"{}\"...",
                         worktree_path.display()
                     )));
                     if let Err(err) =
-                        git::copy_worktree_contents_into(&scratch_path, &worktree_path)
+                        git::copy_worktree_contents_into(&starting_path, &worktree_path)
                     {
                         let _ = git::remove_worktree(&destination, &worktree_path, &branch_name);
                         return Err(err.context(
-                            "failed to copy scratch files into the new project worktree",
+                            "failed to copy starting files into the new project worktree",
                         ));
                     }
-                    let converted = converted_scratch_session(
+                    let converted = converted_starting_session(
                         session,
                         &project,
                         worktree_path,
@@ -4287,10 +4303,10 @@ pub(crate) fn run_scratch_conversion_job(
                         start_point,
                     );
                     let status_message = format!(
-                        "Converted scratch agent \"{}\" into new project \"{}\". Reconnect the agent to continue in its managed worktree. The original scratch folder was kept as a backup and can be removed by the regular cleanup workflow.",
-                        scratch_label, project.name
+                        "Promoted starting agent \"{}\" into new project \"{}\". Reconnect the agent to continue in its managed worktree. The original starting folder was kept as a backup and can be removed by the regular cleanup workflow.",
+                        starting_label, project.name
                     );
-                    Ok(ScratchConversionOutcome {
+                    Ok(StartingConversionOutcome {
                         session: converted,
                         new_project: Some(project),
                         status_message,
@@ -4300,14 +4316,14 @@ pub(crate) fn run_scratch_conversion_job(
                 let _ = fs::remove_dir_all(&destination);
             }
             outcome
-                .map_err(|err| format!("Failed to convert scratch agent into a project: {err:#}"))
+                .map_err(|err| format!("Failed to promote starting agent into a project: {err:#}"))
         }
-        ScratchConversionTarget::ExistingProject { project } => {
+        StartingConversionTarget::ExistingProject { project } => {
             let _ = worker_tx.send(WorkerEvent::CreateAgentProgress(format!(
-                "Copying scratch work into project \"{}\"...",
+                "Copying starting work into project \"{}\"...",
                 project.name
             )));
-            (|| -> Result<ScratchConversionOutcome> {
+            (|| -> Result<StartingConversionOutcome> {
                 let repo_path = PathBuf::from(&project.path);
                 if !repo_path.is_dir() {
                     return Err(anyhow::anyhow!(
@@ -4326,9 +4342,9 @@ pub(crate) fn run_scratch_conversion_job(
                         project.name
                     ));
                 }
-                let base_name = scratch_label.clone();
-                let branch_base = scratch_workspace_dir_name(&base_name);
-                let branch_name = unique_scratch_branch(
+                let base_name = starting_label.clone();
+                let branch_base = starting_workspace_dir_name(&base_name);
+                let branch_name = unique_starting_branch(
                     &repo_path,
                     &paths.worktrees_root,
                     &project.name,
@@ -4342,14 +4358,14 @@ pub(crate) fn run_scratch_conversion_job(
                     Some(&branch_name),
                 )?;
                 let _ = worker_tx.send(WorkerEvent::CreateAgentProgress(format!(
-                    "Copying scratch files into worktree \"{}\"...",
+                    "Copying starting files into worktree \"{}\"...",
                     worktree_path.display()
                 )));
-                if let Err(err) = git::copy_worktree_contents_into(&scratch_path, &worktree_path) {
+                if let Err(err) = git::copy_worktree_contents_into(&starting_path, &worktree_path) {
                     let _ = git::remove_worktree(&repo_path, &worktree_path, &branch_name);
-                    return Err(err.context("failed to copy scratch files into the new worktree"));
+                    return Err(err.context("failed to copy starting files into the new worktree"));
                 }
-                let converted = converted_scratch_session(
+                let converted = converted_starting_session(
                     session,
                     &project,
                     worktree_path,
@@ -4357,10 +4373,10 @@ pub(crate) fn run_scratch_conversion_job(
                     start_point,
                 );
                 let status_message = format!(
-                    "Moved scratch agent \"{}\" into project \"{}\" on branch \"{}\". Reconnect the agent to continue. The original scratch folder was kept as a backup and can be removed by the regular cleanup workflow.",
-                    scratch_label, project.name, branch_name
+                    "Attached starting agent \"{}\" to project \"{}\" on branch \"{}\". Reconnect the agent to continue. The original starting folder was kept as a backup and can be removed by the regular cleanup workflow.",
+                    starting_label, project.name, branch_name
                 );
-                Ok(ScratchConversionOutcome {
+                Ok(StartingConversionOutcome {
                     session: converted,
                     new_project: None,
                     status_message,
@@ -4368,32 +4384,32 @@ pub(crate) fn run_scratch_conversion_job(
             })()
             .map_err(|err| {
                 format!(
-                    "Failed to move scratch agent into project \"{}\": {err:#}",
+                    "Failed to attach starting agent to project \"{}\": {err:#}",
                     project.name
                 )
             })
         }
     };
-    let _ = worker_tx.send(WorkerEvent::ScratchConversionCompleted {
+    let _ = worker_tx.send(WorkerEvent::StartingConversionCompleted {
         result: Box::new(result),
     });
 }
 
-fn prepare_new_project_from_scratch(
+fn prepare_new_project_from_starting(
     paths: &YvoPaths,
-    scratch_path: &Path,
+    starting_path: &Path,
     destination: &Path,
     config: &Config,
 ) -> Result<Project> {
-    if !scratch_path.is_dir() {
+    if !starting_path.is_dir() {
         return Err(anyhow::anyhow!(
-            "scratch workspace {} no longer exists",
-            scratch_path.display()
+            "starting folder {} no longer exists",
+            starting_path.display()
         ));
     }
-    if scratch_path.join(".git").exists() {
+    if starting_path.join(".git").exists() {
         return Err(anyhow::anyhow!(
-            "scratch workspace already contains a git repository. Add it as a project instead of converting it."
+            "starting folder already contains a git repository. Add it as a project instead of promoting it."
         ));
     }
 
@@ -4430,8 +4446,8 @@ fn prepare_new_project_from_scratch(
                 "destination is inside an existing git repository. Choose a path outside it."
             ));
         }
-        git::copy_worktree_contents_into(scratch_path, destination)
-            .context("failed to copy scratch files into the new project")?;
+        git::copy_worktree_contents_into(starting_path, destination)
+            .context("failed to copy starting files into the new project")?;
         git::init_repository_with_initial_commit(destination)?;
 
         let name = destination
@@ -5212,12 +5228,12 @@ pub(crate) fn run_split_out_prepare_job(
         return;
     };
 
-    if project.is_scratch() {
+    if project.is_starting() {
         send_split_out_failure(
             &worker_tx,
             &request_id,
             "invalid_project",
-            "Scratch workspaces do not use git worktrees. Choose a project.",
+            "Starting folders do not use git worktrees. Choose a project.",
         );
         return;
     }
@@ -6511,17 +6527,17 @@ mod tests {
     }
 
     #[test]
-    fn scratch_workspaces_are_sanitized_unique_and_never_reused() {
+    fn starting_workspaces_are_sanitized_unique_and_never_reused() {
         let tmp = tempdir().expect("tempdir");
         let paths = test_paths(tmp.path());
 
         let (first_name, first_path) =
-            create_scratch_workspace(&paths, "My Agent/One").expect("first workspace");
+            create_starting_workspace(&paths, "My Agent/One").expect("first workspace");
         assert_eq!(first_name, "My-Agent-One");
         std::fs::write(first_path.join("note.txt"), "keep me\n").expect("write note");
 
         let (second_name, second_path) =
-            create_scratch_workspace(&paths, "My Agent/One").expect("second workspace");
+            create_starting_workspace(&paths, "My Agent/One").expect("second workspace");
         assert_eq!(second_name, "My-Agent-One-2");
         assert_ne!(first_path, second_path);
         assert_eq!(
@@ -6532,73 +6548,73 @@ mod tests {
     }
 
     #[test]
-    fn scratch_conversion_rejects_non_empty_destination() {
+    fn starting_conversion_rejects_non_empty_destination() {
         let tmp = tempdir().expect("tempdir");
         let paths = test_paths(tmp.path());
-        let scratch = tmp.path().join("scratch").join("ad-hoc");
-        std::fs::create_dir_all(&scratch).expect("scratch dir");
-        std::fs::write(scratch.join("note.txt"), "keep\n").expect("scratch file");
+        let starting = tmp.path().join("starting").join("ad-hoc");
+        std::fs::create_dir_all(&starting).expect("starting dir");
+        std::fs::write(starting.join("note.txt"), "keep\n").expect("starting file");
         let destination = tmp.path().join("existing");
         std::fs::create_dir_all(&destination).expect("destination");
         std::fs::write(destination.join("other.txt"), "other\n").expect("other file");
 
         let err =
-            prepare_new_project_from_scratch(&paths, &scratch, &destination, &Config::default())
+            prepare_new_project_from_starting(&paths, &starting, &destination, &Config::default())
                 .expect_err("non-empty destination should fail");
 
         assert!(err.to_string().contains("not empty"));
-        assert!(scratch.join("note.txt").exists());
+        assert!(starting.join("note.txt").exists());
         assert!(destination.join("other.txt").exists());
     }
 
     #[test]
-    fn scratch_conversion_rejects_destination_inside_existing_repo() {
+    fn starting_conversion_rejects_destination_inside_existing_repo() {
         let tmp = tempdir().expect("tempdir");
         let repo_tmp = tempdir().expect("repo tempdir");
         let repo = repo_tmp.path().join("repo");
         std::fs::create_dir(&repo).expect("repo dir");
         init_repo_with_branch(&repo, "backup");
         let paths = test_paths(tmp.path());
-        let scratch = tmp.path().join("scratch").join("ad-hoc");
-        std::fs::create_dir_all(&scratch).expect("scratch dir");
-        std::fs::write(scratch.join("note.txt"), "keep\n").expect("scratch file");
+        let starting = tmp.path().join("starting").join("ad-hoc");
+        std::fs::create_dir_all(&starting).expect("starting dir");
+        std::fs::write(starting.join("note.txt"), "keep\n").expect("starting file");
         let destination = repo.join("nested-project");
 
         let err =
-            prepare_new_project_from_scratch(&paths, &scratch, &destination, &Config::default())
+            prepare_new_project_from_starting(&paths, &starting, &destination, &Config::default())
                 .expect_err("destination inside a repo should fail");
 
         assert!(err.to_string().contains("existing git repository"));
-        assert!(scratch.join("note.txt").exists());
+        assert!(starting.join("note.txt").exists());
         assert!(!destination.exists());
     }
 
     #[test]
-    fn scratch_conversion_into_existing_project_copies_files_and_keeps_backup() {
+    fn starting_conversion_into_existing_project_copies_files_and_keeps_backup() {
         let tmp = tempdir().expect("tempdir");
         let repo = tmp.path().join("repo");
         std::fs::create_dir(&repo).expect("repo dir");
         init_repo_with_branch(&repo, "backup");
         // The converted worktree starts from the project's leading branch and
-        // must keep its tracked files; the scratch copy only adds to it.
+        // must keep its tracked files; the starting copy only adds to it.
         std::fs::write(repo.join("project.txt"), "from project\n").expect("project file");
         run_git(&repo, &["add", "project.txt"]);
         run_git(&repo, &["commit", "-m", "project file"]);
         let paths = test_paths(tmp.path());
-        let scratch = tmp.path().join("scratch").join("ad-hoc");
-        std::fs::create_dir_all(&scratch).expect("scratch dir");
-        std::fs::write(scratch.join("note.txt"), "from scratch\n").expect("scratch file");
+        let starting = tmp.path().join("starting").join("ad-hoc");
+        std::fs::create_dir_all(&starting).expect("starting dir");
+        std::fs::write(starting.join("note.txt"), "from starting\n").expect("starting file");
 
         let project = test_project(&repo);
-        let mut session = test_session(&scratch);
-        session.project_id = SCRATCH_PROJECT_ID.to_string();
+        let mut session = test_session(&starting);
+        session.project_id = STARTING_PROJECT_ID.to_string();
         session.project_path = None;
         session.branch_name = "ad-hoc".to_string();
         let (tx, rx) = mpsc::channel();
-        run_scratch_conversion_job(
-            ScratchConversionRequest {
+        run_starting_conversion_job(
+            StartingConversionRequest {
                 session,
-                target: ScratchConversionTarget::ExistingProject {
+                target: StartingConversionTarget::ExistingProject {
                     project: project.clone(),
                 },
             },
@@ -6609,7 +6625,7 @@ mod tests {
 
         let outcome = loop {
             match rx.recv().expect("worker event") {
-                WorkerEvent::ScratchConversionCompleted { result } => {
+                WorkerEvent::StartingConversionCompleted { result } => {
                     break (*result).expect("conversion succeeds");
                 }
                 WorkerEvent::CreateAgentProgress(_) => continue,
@@ -6624,7 +6640,7 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(Path::new(&outcome.session.worktree_path).join("note.txt"))
                 .expect("converted file"),
-            "from scratch\n"
+            "from starting\n"
         );
         assert_eq!(
             std::fs::read_to_string(Path::new(&outcome.session.worktree_path).join("project.txt"))
@@ -6633,20 +6649,20 @@ mod tests {
             "converting into an existing project must not delete its tracked files"
         );
         assert_eq!(
-            std::fs::read_to_string(scratch.join("note.txt")).expect("backup file"),
-            "from scratch\n"
+            std::fs::read_to_string(starting.join("note.txt")).expect("backup file"),
+            "from starting\n"
         );
-        assert!(outcome.status_message.contains("Moved scratch agent"));
+        assert!(outcome.status_message.contains("Attached starting agent"));
     }
 
     #[test]
-    fn scratch_create_job_builds_a_workspace_backed_session() {
+    fn starting_create_job_builds_a_workspace_backed_session() {
         let tmp = tempdir().expect("tempdir");
         let paths = test_paths(tmp.path());
         let mut project = test_project(tmp.path());
-        project.id = SCRATCH_PROJECT_ID.to_string();
-        project.name = SCRATCH_PROJECT_NAME.to_string();
-        project.path = paths.scratch_root().to_string_lossy().to_string();
+        project.id = STARTING_PROJECT_ID.to_string();
+        project.name = STARTING_PROJECT_NAME.to_string();
+        project.path = paths.starting_root().to_string_lossy().to_string();
         project.default_provider = ProviderKind::from_str("opencode");
         let mut config = Config::default();
         config
@@ -6658,7 +6674,7 @@ mod tests {
         let (worker_tx, worker_rx) = mpsc::channel();
 
         run_create_agent_job(
-            CreateAgentRequest::Scratch {
+            CreateAgentRequest::Starting {
                 project,
                 custom_name: Some("Notes".to_string()),
             },
@@ -6674,17 +6690,18 @@ mod tests {
             match worker_rx.recv().expect("worker event") {
                 WorkerEvent::AgentLaunchReady(data) => {
                     let session = &data.request.session;
-                    assert!(session.is_scratch());
-                    assert_eq!(session.project_id, SCRATCH_PROJECT_ID);
+                    assert!(session.is_starting());
+                    assert_eq!(session.project_id, STARTING_PROJECT_ID);
                     assert_eq!(session.title.as_deref(), Some("Notes"));
                     assert_eq!(session.branch_name, "Notes");
                     let workspace = Path::new(&session.worktree_path);
-                    assert!(workspace.starts_with(paths.scratch_root()));
+                    assert!(workspace.starts_with(paths.starting_root()));
                     assert!(workspace.is_dir());
                     match &data.request.kind {
                         AgentLaunchKind::Create { status_message, .. } => {
                             assert!(
-                                status_message.contains("Created opencode scratch agent \"Notes\"")
+                                status_message
+                                    .contains("Created opencode starting agent \"Notes\"")
                             );
                         }
                         _ => panic!("expected create launch"),
@@ -6702,9 +6719,9 @@ mod tests {
         let tmp = tempdir().expect("tempdir");
         let paths = test_paths(tmp.path());
         let mut project = test_project(tmp.path());
-        project.id = SCRATCH_PROJECT_ID.to_string();
-        project.name = SCRATCH_PROJECT_NAME.to_string();
-        project.path = paths.scratch_root().to_string_lossy().to_string();
+        project.id = STARTING_PROJECT_ID.to_string();
+        project.name = STARTING_PROJECT_NAME.to_string();
+        project.path = paths.starting_root().to_string_lossy().to_string();
         project.default_provider = ProviderKind::from_str("opencode");
         let mut config = Config::default();
         config.orchestration.orchestrator_mode = "build".to_string();
@@ -6717,7 +6734,7 @@ mod tests {
         let (worker_tx, worker_rx) = mpsc::channel();
 
         run_create_agent_job(
-            CreateAgentRequest::Scratch {
+            CreateAgentRequest::Starting {
                 project,
                 custom_name: Some("add-address-field".to_string()),
             },
@@ -6726,14 +6743,17 @@ mod tests {
             Vec::new(),
             worker_tx,
             (80, 24),
-            crate::model::AgentRole::Orchestrator,
+            crate::model::AgentRole::Worker,
         );
 
         loop {
             match worker_rx.recv().expect("worker event") {
                 WorkerEvent::AgentLaunchReady(data) => {
                     let session = &data.request.session;
-                    assert!(session.role.is_orchestrator());
+                    assert!(
+                        session.role.is_orchestrator(),
+                        "the create job must force the orchestrator role for Starting Point"
+                    );
                     assert_eq!(session.launch_mode.as_deref(), Some("build"));
                     assert!(
                         data.request
@@ -6744,7 +6764,14 @@ mod tests {
                         AgentLaunchKind::Create { handoff_prompt, .. } => {
                             let prompt = handoff_prompt.as_deref().expect("contract prompt");
                             assert!(prompt.contains("You are the orchestrator"));
-                            assert!(prompt.contains("Do not edit"));
+                            assert!(prompt.contains("no git repository"));
+                            assert!(prompt.contains("--repo"));
+                            assert!(
+                                prompt.contains(
+                                    "do not treat this starting folder as a code worktree"
+                                )
+                            );
+                            assert!(prompt.contains("You may write mission notes"));
                         }
                         _ => panic!("expected create launch"),
                     }
@@ -6757,24 +6784,24 @@ mod tests {
     }
 
     #[test]
-    fn scratch_conversion_into_new_project_initializes_repo_and_repoints_session() {
+    fn starting_conversion_into_new_project_initializes_repo_and_repoints_session() {
         let tmp = tempdir().expect("tempdir");
         let destination_tmp = tempdir().expect("destination tempdir");
         let paths = test_paths(tmp.path());
-        let scratch = tmp.path().join("scratch").join("ad-hoc");
-        std::fs::create_dir_all(&scratch).expect("scratch dir");
-        std::fs::write(scratch.join("note.txt"), "from scratch\n").expect("scratch file");
+        let starting = tmp.path().join("starting").join("ad-hoc");
+        std::fs::create_dir_all(&starting).expect("starting dir");
+        std::fs::write(starting.join("note.txt"), "from starting\n").expect("starting file");
         let destination = destination_tmp.path().join("new-project");
 
-        let mut session = test_session(&scratch);
-        session.project_id = SCRATCH_PROJECT_ID.to_string();
+        let mut session = test_session(&starting);
+        session.project_id = STARTING_PROJECT_ID.to_string();
         session.project_path = None;
         session.branch_name = "ad-hoc".to_string();
         let (tx, rx) = mpsc::channel();
-        run_scratch_conversion_job(
-            ScratchConversionRequest {
+        run_starting_conversion_job(
+            StartingConversionRequest {
                 session,
-                target: ScratchConversionTarget::NewProject {
+                target: StartingConversionTarget::NewProject {
                     destination: destination.clone(),
                 },
             },
@@ -6785,7 +6812,7 @@ mod tests {
 
         let outcome = loop {
             match rx.recv().expect("worker event") {
-                WorkerEvent::ScratchConversionCompleted { result } => {
+                WorkerEvent::StartingConversionCompleted { result } => {
                     break (*result).expect("conversion succeeds");
                 }
                 WorkerEvent::CreateAgentProgress(_) => continue,
@@ -6806,13 +6833,13 @@ mod tests {
         assert!(worktree.starts_with(&paths.worktrees_root));
         assert_eq!(
             std::fs::read_to_string(worktree.join("note.txt")).expect("converted file"),
-            "from scratch\n"
+            "from starting\n"
         );
         assert_eq!(
-            std::fs::read_to_string(scratch.join("note.txt")).expect("backup file"),
-            "from scratch\n"
+            std::fs::read_to_string(starting.join("note.txt")).expect("backup file"),
+            "from starting\n"
         );
-        assert!(outcome.status_message.contains("Converted scratch agent"));
+        assert!(outcome.status_message.contains("Promoted starting agent"));
     }
 
     fn init_repo_with_branch(repo: &Path, branch: &str) {

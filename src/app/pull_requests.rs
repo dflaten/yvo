@@ -337,14 +337,7 @@ impl App {
     /// group id, but a mission root can still be found through the group's
     /// origin pointer if its own id was never persisted.
     fn mission_group_id_for_session(&self, session: &AgentSession) -> Option<String> {
-        if let Some(group_id) = session.group_id.as_deref() {
-            return Some(group_id.to_string());
-        }
-        let origin_id = session.id.as_str();
-        self.groups
-            .iter()
-            .find(|group| group.origin_session_id.as_deref() == Some(origin_id))
-            .map(|group| group.id.clone())
+        self.mission_group_ids_for(session).into_iter().next()
     }
 
     pub(crate) fn pr_section_rows_for_session(&self, session: &AgentSession) -> Vec<PrSectionRow> {

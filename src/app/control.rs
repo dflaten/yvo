@@ -2149,13 +2149,25 @@ fn truncate_summary(text: &str, max_bytes: usize) -> String {
     out
 }
 
+/// Shared closing rules for orchestrator contracts.
+const ORCHESTRATOR_RESULT_RULES: &str = "Wait for results, review child diffs and pull requests, and report integration recommendations to the user. If a child is blocked, answer it. If integration requires a human, ask the user instead of editing an agent worktree.";
+
 /// One-line contract typed into an orchestrator agent after its first output.
 ///
 /// The full role rules live in the `yvo-orchestrate` skill and AGENTS.md; this
 /// prompt makes the role explicit for providers that do not load the skill.
 pub(crate) fn orchestrator_contract_prompt() -> String {
-    "You are the orchestrator for this mission. Do not edit, format, stage, commit, or merge files in this worktree. Inspect read-only, decompose the task, write self-contained briefs, delegate every code change with \"$YVO_BIN\" agent delegate (workers launch in build mode by default), wait for results, review child diffs, and report integration recommendations to the user. If a child is blocked, answer it. If integration requires a human, ask the user instead of editing the parent worktree."
-        .to_string()
+    format!(
+        "You are the orchestrator for this mission. Do not edit, format, stage, commit, or merge files in this worktree. Inspect read-only, decompose the task, write self-contained briefs, delegate every code change with \"$YVO_BIN\" agent delegate (workers launch in build mode by default). {ORCHESTRATOR_RESULT_RULES}"
+    )
+}
+
+/// Contract for a Starting Point orchestrator. It has no repository of its own,
+/// so the prompt explains how to inspect and where to delegate.
+pub(crate) fn starting_orchestrator_contract_prompt() -> String {
+    format!(
+        "You are the orchestrator for this Starting Point mission. This agent has no git repository: do not treat this starting folder as a code worktree. You may write mission notes or a plan here, but every code change belongs in a delegated child. Inspect registered projects and arbitrary checkouts read-only when diagnosing the system, and keep the mission plan in the starting folder so it survives a resume. Decompose the task, write self-contained briefs, and delegate every code change with \"$YVO_BIN\" agent delegate --project <id> or --repo <path>. {ORCHESTRATOR_RESULT_RULES} When the work finds a home, tell the user which project should own it."
+    )
 }
 
 /// Environment variables injected into agent PTYs so the `yvo` CLI can talk
