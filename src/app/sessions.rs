@@ -794,7 +794,16 @@ impl App {
     }
 
     pub(crate) fn open_name_new_agent_prompt(&mut self, request: CreateAgentRequest) -> Result<()> {
-        self.open_name_new_agent_prompt_with_role(request, crate::model::AgentRole::Worker)
+        // Scratch agents are the cross-repository control surface, so they
+        // default to the orchestrator role: coordinate, inspect read-only, and
+        // delegate every code change to a worker. The name prompt's
+        // Orchestrator checkbox remains an explicit opt-out.
+        let role = if matches!(&request, CreateAgentRequest::Scratch { .. }) {
+            crate::model::AgentRole::Orchestrator
+        } else {
+            crate::model::AgentRole::Worker
+        };
+        self.open_name_new_agent_prompt_with_role(request, role)
     }
 
     pub(crate) fn open_name_new_agent_prompt_with_role(
@@ -4699,6 +4708,61 @@ mod tests {
                 assert!(matches!(request, CreateAgentRequest::Scratch { .. }));
             }
             other => panic!("expected scratch name prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn scratch_agent_name_prompt_defaults_to_orchestrator_and_can_opt_out() {
+        let mut app = test_app_with_sessions(Vec::new(), vec![make_scratch_project()]);
+
+        app.create_scratch_agent()
+            .expect("scratch prompt should open");
+
+        match &app.prompt {
+            PromptState::NameNewAgent { request, role, .. } => {
+                assert!(matches!(request, CreateAgentRequest::Scratch { .. }));
+                assert!(
+                    role.is_orchestrator(),
+                    "scratch agents should default to the orchestrator role"
+                );
+            }
+            other => panic!("expected scratch name prompt, got {other:?}"),
+        }
+
+        // The Orchestrator checkbox stays functional as an explicit opt-out, so
+        // unchecking it creates a scratch worker that edits its workspace.
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .expect("tab focuses the orchestrator checkbox");
+        app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))
+            .expect("space toggles the focused checkbox");
+        match &app.prompt {
+            PromptState::NameNewAgent { role, .. } => assert!(!role.is_orchestrator()),
+            other => panic!("expected scratch name prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn project_agent_name_prompt_still_defaults_to_worker() {
+        let project = make_project("project-1", "claude");
+        let mut app = test_app_with_sessions(Vec::new(), vec![project.clone()]);
+
+        app.open_name_new_agent_prompt(CreateAgentRequest::NewProject {
+            project,
+            custom_name: None,
+            use_existing_branch: false,
+            pull_before_create: false,
+        })
+        .expect("project prompt should open");
+
+        match &app.prompt {
+            PromptState::NameNewAgent { request, role, .. } => {
+                assert!(matches!(request, CreateAgentRequest::NewProject { .. }));
+                assert!(
+                    !role.is_orchestrator(),
+                    "project agents should stay workers by default"
+                );
+            }
+            other => panic!("expected project name prompt, got {other:?}"),
         }
     }
 

@@ -9871,11 +9871,13 @@ not_a_real_action = ["x"]
                 input,
                 randomize_name,
                 focus,
+                role,
                 ..
             } => {
                 assert!(matches!(request, CreateAgentRequest::NewProject { .. }));
                 assert!(input.text.is_empty());
                 assert!(!*randomize_name);
+                assert!(!role.is_orchestrator());
                 assert_eq!(*focus, NameNewAgentFocus::Input);
             }
             other => panic!("expected name-new-agent prompt, got {other:?}"),
