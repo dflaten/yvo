@@ -53,9 +53,12 @@ Any terminal command can be a provider. The built-in defaults include Claude, Co
 command = "my-cool-agent"
 args = ["--some-flag"]
 resume_args = ["--continue"]
+initial_prompt_args = ["--prompt", "{prompt}"]
 ```
 
 Set `resume_args` and yvo can reconnect to detached or crashed sessions. Omit it if your CLI doesn't support resuming; yvo will just relaunch it. Use `{provider_session_id}` for CLIs that need their own persisted session id; OpenCode uses this by default so yvo can pass `--session <id>` instead of the unsafe global `--continue`.
+
+Set `initial_prompt_args` when your CLI can start an interactive session with an initial prompt, such as OpenCode's `--prompt`, Codex's positional prompt, Claude's positional prompt, or Copilot's `-i`. Yvo expands `{prompt}` and passes the contract or handoff prompt on the command line, so the agent starts working immediately instead of waiting for an Enter keypress. Leave it out if the CLI has no such flag; yvo falls back to typing the prompt into the PTY after the agent starts.
 
 Providers that keep session ids in a local store can tell yvo where to find them with `[providers.<name>.session_discovery]`. The `sqlite` strategy reads one or more database files and tables, while the `json` strategy searches directories recursively. OpenCode ships with a SQLite default that checks the current `session_v2` table and the legacy `session` table. Yvo uses the discovered id for `{provider_session_id}` and auto-reopen. Set `strategy = "none"` to disable discovery for a provider.
 

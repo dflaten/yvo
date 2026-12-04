@@ -247,6 +247,10 @@ pub struct ProviderCommandConfig {
     pub resume_args: Option<Vec<String>>,
     pub fork_args: Option<Vec<String>>,
     pub resume_wait_timeout_ms: Option<u64>,
+    /// Optional args for starting a fresh interactive session with an initial
+    /// prompt. Use `{prompt}` for the prompt text. When unset, yvo types the
+    /// prompt into the PTY after the provider starts.
+    pub initial_prompt_args: Option<Vec<String>>,
     pub oneshot_args: Vec<String>,
     pub oneshot_output: OneshotOutput,
     pub install_hint: Option<String>,
@@ -465,6 +469,7 @@ impl Default for ProviderCommandConfig {
             resume_args: None,
             fork_args: None,
             resume_wait_timeout_ms: None,
+            initial_prompt_args: None,
             oneshot_args: Vec::new(),
             oneshot_output: OneshotOutput::Stdout,
             install_hint: None,
@@ -495,6 +500,21 @@ impl ProviderCommandConfig {
             args.extend(resume_args);
         }
         args
+    }
+
+    /// Expand the configured initial-prompt args for a fresh interactive
+    /// session. Returns `None` when the provider has not opted in or
+    /// [`initial_prompt_args`](Self::initial_prompt_args) is explicitly empty.
+    pub fn initial_prompt_args_for(&self, prompt: &str) -> Option<Vec<String>> {
+        let args = self
+            .initial_prompt_args
+            .as_ref()
+            .filter(|args| !args.is_empty())?;
+        Some(
+            args.iter()
+                .map(|arg| arg.replace("{prompt}", prompt))
+                .collect(),
+        )
     }
 
     /// Args configured for a named launch mode. `None` or `"none"` disables
@@ -680,6 +700,12 @@ impl ProvidersConfig {
                     if entry.get().resume_wait_timeout_ms.is_none() {
                         entry.get_mut().resume_wait_timeout_ms = config.resume_wait_timeout_ms;
                     }
+                    if entry.get().initial_prompt_args.is_none()
+                        && entry.get().command == config.command
+                        && entry.get().args == config.args
+                    {
+                        entry.get_mut().initial_prompt_args = config.initial_prompt_args.clone();
+                    }
                     if entry.get().session_discovery.is_none() {
                         entry.get_mut().session_discovery = config.session_discovery.clone();
                     }
@@ -756,11 +782,13 @@ pub fn ensure_config(paths: &YvoPaths) -> Result<Config> {
     let retired_changed = prune_retired_providers(&mut doc);
     let opencode_resume_changed = disable_unsafe_stock_opencode_resume(&mut doc);
     let opencode_launch_modes_changed = repair_opencode_launch_modes(&mut doc);
+    let initial_prompt_args_changed = ensure_stock_initial_prompt_args(&mut doc);
     let launch_modes_changed = ensure_stock_launch_modes(&mut doc);
     if deprecations_changed
         || retired_changed
         || opencode_resume_changed
         || opencode_launch_modes_changed
+        || initial_prompt_args_changed
         || launch_modes_changed
     {
         fs::write(&paths.config_path, doc.to_string())
@@ -928,6 +956,7 @@ fn retired_stock_gemini() -> ProviderCommandConfig {
         resume_args: Some(vec!["--resume".to_string()]),
         fork_args: None,
         resume_wait_timeout_ms: None,
+        initial_prompt_args: None,
         oneshot_args: vec!["-p".to_string(), "{prompt}".to_string()],
         oneshot_output: OneshotOutput::Stdout,
         install_hint: Some("brew install gemini-cli".to_string()),
@@ -947,6 +976,7 @@ fn unsafe_stock_opencode_resume() -> ProviderCommandConfig {
         resume_args: Some(vec!["--continue".to_string()]),
         fork_args: None,
         resume_wait_timeout_ms: Some(3_000),
+        initial_prompt_args: None,
         oneshot_args: vec!["run".to_string(), "{prompt}".to_string()],
         oneshot_output: OneshotOutput::Stdout,
         install_hint: Some("curl -fsSL https://opencode.ai/install | bash".to_string()),
@@ -1044,6 +1074,9 @@ fn ensure_stock_launch_modes(doc: &mut DocumentMut) -> bool {
         let mut stock_without_modes = stock.clone();
         stock_without_modes.launch_modes.clear();
         parsed.launch_modes.clear();
+        // Ignore initial-prompt delivery here; a separate migration owns that
+        // field, and older configs do not have it yet.
+        stock_without_modes.initial_prompt_args = parsed.initial_prompt_args.clone();
         let Some(canonical) = canonical_stock_config(&stock_without_modes) else {
             continue;
         };
@@ -1065,6 +1098,51 @@ fn ensure_stock_launch_modes(doc: &mut DocumentMut) -> bool {
              # chooses one for orchestrator agents. Use \"none\" to launch with plain args.\n",
         );
         table.insert("launch_modes", Item::Table(modes));
+        changed = true;
+    }
+    changed
+}
+
+/// Add stock `initial_prompt_args` to existing provider blocks that still use
+/// the stock command and args. A customized provider is left untouched so yvo
+/// never starts sending a prompt through flags the CLI may not support. Returns
+/// whether the document changed.
+fn ensure_stock_initial_prompt_args(doc: &mut DocumentMut) -> bool {
+    let Some(providers) = doc.get_mut("providers").and_then(Item::as_table_mut) else {
+        return false;
+    };
+    let mut changed = false;
+    for (name, stock) in default_provider_commands() {
+        let Some(stock_args) = stock
+            .initial_prompt_args
+            .as_ref()
+            .filter(|args| !args.is_empty())
+        else {
+            continue;
+        };
+        let Some(table) = providers.get_mut(name).and_then(Item::as_table_mut) else {
+            continue;
+        };
+        if table.contains_key("initial_prompt_args") {
+            continue;
+        }
+        let Some(parsed) = provider_table_config(table) else {
+            continue;
+        };
+        if parsed.command != stock.command || parsed.args != stock.args {
+            continue;
+        }
+        let mut args = Array::new();
+        for arg in stock_args {
+            args.push(arg.as_str());
+        }
+        table.insert("initial_prompt_args", toml_edit::value(args));
+        if let Some(mut key) = table.key_mut("initial_prompt_args") {
+            key.leaf_decor_mut().set_prefix(
+                "# Optional args for launching a fresh interactive session with an initial prompt.\n\
+                 # Use {prompt} for the prompt text. Leave empty to type the prompt after startup.\n",
+            );
+        }
         changed = true;
     }
     changed
@@ -2566,6 +2644,7 @@ fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 4] {
                 resume_args: Some(vec!["--continue".to_string()]),
                 fork_args: None,
                 resume_wait_timeout_ms: None,
+                initial_prompt_args: Some(vec!["{prompt}".to_string()]),
                 oneshot_args: vec![
                     "--bare".to_string(),
                     "-p".to_string(),
@@ -2601,6 +2680,7 @@ fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 4] {
                 resume_args: Some(vec!["resume".to_string(), "--last".to_string()]),
                 fork_args: None,
                 resume_wait_timeout_ms: None,
+                initial_prompt_args: Some(vec!["{prompt}".to_string()]),
                 oneshot_args: vec![
                     "exec".to_string(),
                     "--ephemeral".to_string(),
@@ -2631,6 +2711,7 @@ fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 4] {
                 resume_args: None,
                 fork_args: None,
                 resume_wait_timeout_ms: None,
+                initial_prompt_args: Some(vec!["-i".to_string(), "{prompt}".to_string()]),
                 oneshot_args: vec![
                     "-p".to_string(),
                     "{prompt}".to_string(),
@@ -2665,6 +2746,7 @@ fn stock_opencode() -> ProviderCommandConfig {
             "--fork".to_string(),
         ]),
         resume_wait_timeout_ms: None,
+        initial_prompt_args: Some(vec!["--prompt".to_string(), "{prompt}".to_string()]),
         oneshot_args: vec!["run".to_string(), "{prompt}".to_string()],
         oneshot_output: OneshotOutput::Stdout,
         install_hint: Some("curl -fsSL https://opencode.ai/install | bash".to_string()),
@@ -2854,6 +2936,16 @@ fn render_provider_config(out: &mut String, name: &str, config: &ProviderCommand
         "resume_wait_timeout_ms = {}\n",
         config.resume_wait_timeout_ms.unwrap_or(0)
     ));
+    if let Some(initial_prompt_args) = &config.initial_prompt_args {
+        out.push_str(
+            "# Optional args for launching a fresh interactive session with an initial prompt.\n\
+             # Use {prompt} for the prompt text. Leave empty to type the prompt after startup.\n",
+        );
+        out.push_str(&format!(
+            "initial_prompt_args = {}\n",
+            render_string_list(initial_prompt_args)
+        ));
+    }
     out.push_str("# Oneshot args for non-interactive use (e.g. AI commit messages).\n");
     out.push_str("# Placeholders: {prompt} = the prompt text, {tempfile} = temp file path.\n");
     out.push_str(&format!(
@@ -4072,6 +4164,160 @@ dangerous = true
     }
 
     #[test]
+    fn stock_providers_declare_initial_prompt_args() {
+        let providers: BTreeMap<_, _> = default_provider_commands().into_iter().collect();
+        let args = |name: &str| {
+            providers
+                .get(name)
+                .and_then(|provider| provider.initial_prompt_args.clone())
+        };
+
+        assert_eq!(args("claude"), Some(vec!["{prompt}".to_string()]));
+        assert_eq!(args("codex"), Some(vec!["{prompt}".to_string()]));
+        assert_eq!(
+            args("opencode"),
+            Some(vec!["--prompt".to_string(), "{prompt}".to_string()])
+        );
+        assert_eq!(
+            args("copilot"),
+            Some(vec!["-i".to_string(), "{prompt}".to_string()])
+        );
+    }
+
+    #[test]
+    fn initial_prompt_args_expand_the_prompt_placeholder() {
+        let cfg = ProviderCommandConfig {
+            command: "example".to_string(),
+            initial_prompt_args: Some(vec!["--prompt".to_string(), "{prompt}".to_string()]),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            cfg.initial_prompt_args_for("do the work"),
+            Some(vec!["--prompt".to_string(), "do the work".to_string()])
+        );
+        assert_eq!(
+            cfg.initial_prompt_args_for(""),
+            Some(vec!["--prompt".to_string(), String::new()])
+        );
+    }
+
+    #[test]
+    fn initial_prompt_args_can_be_disabled_explicitly() {
+        let cfg = ProviderCommandConfig {
+            command: "example".to_string(),
+            initial_prompt_args: Some(Vec::new()),
+            ..Default::default()
+        };
+
+        assert_eq!(cfg.initial_prompt_args_for("do the work"), None);
+        assert_eq!(
+            ProviderCommandConfig::default().initial_prompt_args_for("do the work"),
+            None
+        );
+    }
+
+    #[test]
+    fn renderer_documents_initial_prompt_args() {
+        let rendered = render_default_config();
+        assert!(rendered.contains("initial_prompt_args = [\"{prompt}\"]"));
+        assert!(rendered.contains("initial_prompt_args = [\"--prompt\", \"{prompt}\"]"));
+        assert!(rendered.contains("initial_prompt_args = [\"-i\", \"{prompt}\"]"));
+
+        let parsed: Config = toml::from_str(&rendered).expect("rendered config should parse");
+        let opencode = parsed.providers.get("opencode").expect("opencode");
+        assert_eq!(
+            opencode.initial_prompt_args,
+            Some(vec!["--prompt".to_string(), "{prompt}".to_string()])
+        );
+    }
+
+    #[test]
+    fn ensure_stock_initial_prompt_args_adds_the_stock_flags() {
+        let mut doc: DocumentMut = render_default_config().parse().expect("render parses");
+        doc["providers"]["opencode"]
+            .as_table_mut()
+            .expect("opencode table")
+            .remove("initial_prompt_args");
+
+        assert!(ensure_stock_initial_prompt_args(&mut doc));
+
+        let parsed: Config = toml::from_str(&doc.to_string()).expect("migrated config parses");
+        assert_eq!(
+            parsed
+                .providers
+                .get("opencode")
+                .expect("opencode")
+                .initial_prompt_args,
+            Some(vec!["--prompt".to_string(), "{prompt}".to_string()])
+        );
+    }
+
+    #[test]
+    fn ensure_stock_initial_prompt_args_preserves_explicit_empty() {
+        let mut doc: DocumentMut = render_default_config().parse().expect("render parses");
+        doc["providers"]["opencode"]["initial_prompt_args"] = toml_edit::value(Array::new());
+
+        assert!(!ensure_stock_initial_prompt_args(&mut doc));
+
+        let parsed: Config = toml::from_str(&doc.to_string()).expect("config parses");
+        assert_eq!(
+            parsed
+                .providers
+                .get("opencode")
+                .expect("opencode")
+                .initial_prompt_args,
+            Some(Vec::new())
+        );
+    }
+
+    #[test]
+    fn ensure_stock_initial_prompt_args_adds_to_a_legacy_stock_block() {
+        let mut doc: DocumentMut = r#"
+[providers.opencode]
+command = "opencode"
+args = []
+resume_args = ["--session", "{provider_session_id}"]
+fork_args = ["--session", "{provider_session_id}", "--fork"]
+oneshot_args = ["run", "{prompt}"]
+oneshot_output = "stdout"
+forward_scroll = true
+"#
+        .parse()
+        .expect("legacy config parses");
+
+        assert!(ensure_stock_initial_prompt_args(&mut doc));
+
+        let parsed: Config = toml::from_str(&doc.to_string()).expect("migrated config parses");
+        assert_eq!(
+            parsed
+                .providers
+                .get("opencode")
+                .expect("opencode")
+                .initial_prompt_args,
+            Some(vec!["--prompt".to_string(), "{prompt}".to_string()])
+        );
+    }
+
+    #[test]
+    fn ensure_stock_initial_prompt_args_leaves_customized_commands_alone() {
+        let mut doc: DocumentMut = render_default_config().parse().expect("render parses");
+        doc["providers"]["opencode"]
+            .as_table_mut()
+            .expect("opencode table")
+            .remove("initial_prompt_args");
+        doc["providers"]["opencode"]["command"] = toml_edit::value("my-opencode-wrapper");
+
+        assert!(!ensure_stock_initial_prompt_args(&mut doc));
+        assert!(
+            !doc["providers"]["opencode"]
+                .as_table()
+                .expect("opencode table")
+                .contains_key("initial_prompt_args")
+        );
+    }
+
+    #[test]
     fn provider_command_config_appends_resume_args_when_available() {
         let cfg = ProviderCommandConfig {
             command: "example".to_string(),
@@ -4080,6 +4326,7 @@ dangerous = true
             resume_args: Some(vec!["--resume".to_string(), "--last".to_string()]),
             fork_args: None,
             resume_wait_timeout_ms: Some(2_000),
+            initial_prompt_args: None,
             oneshot_args: Vec::new(),
             oneshot_output: OneshotOutput::Stdout,
             install_hint: None,
@@ -4102,6 +4349,7 @@ dangerous = true
             resume_args: None,
             fork_args: None,
             resume_wait_timeout_ms: None,
+            initial_prompt_args: None,
             oneshot_args: Vec::new(),
             oneshot_output: OneshotOutput::Stdout,
             install_hint: None,
@@ -4229,6 +4477,7 @@ dangerous = true
                     resume_args: None,
                     fork_args: None,
                     resume_wait_timeout_ms: None,
+                    initial_prompt_args: None,
                     oneshot_args: Vec::new(),
                     oneshot_output: OneshotOutput::Stdout,
                     install_hint: None,
@@ -4247,6 +4496,11 @@ dangerous = true
             claude.resume_args.clone(),
             Some(vec!["--continue".to_string()])
         );
+        assert_eq!(
+            claude.initial_prompt_args,
+            Some(vec!["{prompt}".to_string()]),
+            "stock command and args should receive the stock initial-prompt flags"
+        );
     }
 
     #[test]
@@ -4261,6 +4515,7 @@ dangerous = true
                     resume_args: Some(Vec::new()),
                     fork_args: None,
                     resume_wait_timeout_ms: None,
+                    initial_prompt_args: None,
                     oneshot_args: Vec::new(),
                     oneshot_output: OneshotOutput::Stdout,
                     install_hint: None,
@@ -4715,6 +4970,7 @@ strategy = "none"
                     resume_args: Some(vec!["--continue".to_string()]),
                     fork_args: None,
                     resume_wait_timeout_ms: None,
+                    initial_prompt_args: None,
                     oneshot_args: vec!["-p".to_string(), "{prompt}".to_string()],
                     oneshot_output: OneshotOutput::Stdout,
                     install_hint: None,
