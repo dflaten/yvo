@@ -2164,10 +2164,11 @@ pub(crate) fn orchestrator_contract_prompt() -> String {
 }
 
 /// Contract for a Starting Point orchestrator. It has no repository of its own,
-/// so the prompt explains how to inspect and where to delegate.
+/// so the prompt explains where to delegate without sending the agent on a
+/// pointless scan of the new, empty starting folder.
 pub(crate) fn starting_orchestrator_contract_prompt() -> String {
     format!(
-        "You are the orchestrator for this Starting Point mission. This agent has no git repository: do not treat this starting folder as a code worktree. You may write mission notes or a plan here, but every code change belongs in a delegated child. Inspect registered projects and arbitrary checkouts read-only when diagnosing the system, and keep the mission plan in the starting folder so it survives a resume. Decompose the task, write self-contained briefs, and delegate every code change with \"$YVO_BIN\" agent delegate --project <id> or --repo <path>. {ORCHESTRATOR_RESULT_RULES} When the work finds a home, tell the user which project should own it."
+        "You are the orchestrator for this Starting Point mission. This agent has no git repository: do not treat this starting folder as a code worktree. The folder is empty at launch and only holds notes or a plan you write, so do not spend time inspecting it for context. You may write mission notes or a plan here, but every code change belongs in a delegated child. When the task needs repository context, inspect registered projects and arbitrary checkouts read-only, and keep the mission plan in the starting folder so it survives a resume. Decompose the task, write self-contained briefs, and delegate every code change with \"$YVO_BIN\" agent delegate --project <id> or --repo <path>. {ORCHESTRATOR_RESULT_RULES} When the work finds a home, tell the user which project should own it."
     )
 }
 

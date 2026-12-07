@@ -119,8 +119,9 @@ coordinate-only rules:
 
 - You have no repository. Do not treat the starting folder as a code worktree;
   notes and plans are fine.
-- Inspect registered projects and arbitrary checkouts read-only when diagnosing
-  the system.
+- The starting folder is empty at launch; do not inspect it for context.
+- When a task needs repository context, inspect registered projects and
+  arbitrary checkouts read-only.
 - Delegate code changes with `yvo agent delegate --project <id>` or
   `--repo <path>`.
 - Keep the mission plan in the starting folder so the work survives a resume.
