@@ -6801,6 +6801,14 @@ mod tests {
                                 )
                             );
                             assert!(prompt.contains("You may write mission notes"));
+                            assert!(
+                                prompt.contains("empty at launch"),
+                                "starting agents should not scan the new folder for context"
+                            );
+                            assert!(
+                                prompt.contains("do not spend time inspecting it for context"),
+                                "the contract should explicitly skip the empty starting folder"
+                            );
                             let args = launch_args_for_request(&data.request);
                             assert!(
                                 args.is_empty(),
