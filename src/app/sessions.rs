@@ -1522,6 +1522,7 @@ impl App {
 
         let mut cleanup_jobs = Vec::new();
         let starting_root = self.paths.starting_root();
+        let pending_restore_paths = self.pending_restore_worktree_paths();
         for candidate in candidates {
             if candidate
                 .session_ids
@@ -1531,6 +1532,12 @@ impl App {
                 continue;
             }
             if candidate.project_id == STARTING_PROJECT_ID {
+                if pending_restore_paths.contains(&candidate.worktree_path) {
+                    // A restore may have started after the scan. Removing the
+                    // folder now would strand the restored agent, so treat it
+                    // like any other in-flight removal and skip it.
+                    continue;
+                }
                 cleanup_jobs.push((candidate, starting_root.to_string_lossy().to_string()));
                 continue;
             }
@@ -4840,6 +4847,57 @@ mod tests {
             vec!["orphan".to_string()],
             "a folder with an in-flight restore must not be offered for cleanup"
         );
+    }
+
+    #[test]
+    fn begin_cleanup_skips_starting_folders_whose_restore_started_after_the_scan() {
+        let mut app = test_app_with_sessions(Vec::new(), Vec::new());
+        let starting_root = app.paths.starting_root();
+        std::fs::create_dir_all(&starting_root).expect("starting root");
+        let restoring = starting_root.join("restoring");
+        let orphan = starting_root.join("orphan");
+        for path in [&restoring, &orphan] {
+            std::fs::create_dir_all(path).expect("starting folder");
+            std::fs::write(path.join("note.txt"), "old\n").expect("note file");
+        }
+        archive_starting_session(&mut app, "archived-restoring", &restoring);
+        archive_starting_session(&mut app, "archived-orphan", &orphan);
+
+        let candidates = app.worktree_cleanup_candidates(Utc::now() + chrono::Duration::days(30));
+        assert_eq!(
+            candidates.len(),
+            2,
+            "both folders should be offered when the scan runs"
+        );
+
+        // Simulate a restore starting between the scan and the user confirming.
+        app.pending_restorations.insert(
+            "archived-restoring".to_string(),
+            STARTING_PROJECT_ID.to_string(),
+        );
+
+        app.begin_worktree_cleanup(candidates);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.worktree_cleanup_pending > 0 && std::time::Instant::now() < deadline {
+            app.drain_events();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.drain_events();
+
+        assert_eq!(app.worktree_cleanup_pending, 0);
+        assert!(
+            restoring.exists(),
+            "a folder with a restore in flight at begin time must be skipped"
+        );
+        assert!(!orphan.exists(), "the other folder should still be removed");
+        assert!(matches!(
+            app.prompt,
+            PromptState::WorktreeCleanupSummary {
+                ref removed,
+                ref failed,
+                scroll_offset: 0
+            } if removed.len() == 1 && failed.is_empty()
+        ));
     }
 
     fn archive_starting_session(app: &mut App, id: &str, worktree: &Path) {
