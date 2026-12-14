@@ -1148,6 +1148,55 @@ impl SessionStore {
         Ok(deleted)
     }
 
+    /// Purges archived sessions whose stored worktree path matches
+    /// `worktree_path` exactly. Used by worktree cleanup after it removes a
+    /// starting folder so the Deleted Agents list cannot offer to restore an
+    /// agent whose folder is already gone.
+    ///
+    /// Paths are compared lexically on purpose: the folder no longer exists
+    /// when this runs, so canonicalizing would silently fall back to the
+    /// original path and make the comparison meaningless.
+    pub fn purge_deleted_sessions_for_worktree(
+        &mut self,
+        project_id: &str,
+        worktree_path: &str,
+    ) -> Result<Vec<DeletedAgentSession>> {
+        let mut statement = self.conn.prepare(
+            r#"
+            select id, project_id, provider, source_branch, branch_name, worktree_path, title, project_path, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at, role, launch_mode, deleted_at
+            from deleted_agent_sessions
+            where project_id = ?1 and worktree_path = ?2
+            "#,
+        )?;
+        let deleted = statement
+            .query_map(params![project_id, worktree_path], |row| {
+                Ok(DeletedAgentSession {
+                    session: session_from_row(row)?,
+                    deleted_at: parse_time(&row.get::<_, String>(19)?).unwrap_or_else(Utc::now),
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(statement);
+        let transaction = self.conn.transaction()?;
+        transaction.execute(
+            r#"
+            delete from worktree_pull_requests
+            where session_id in (
+                select id from deleted_agent_sessions
+                where project_id = ?1 and worktree_path = ?2
+            )
+            "#,
+            params![project_id, worktree_path],
+        )?;
+        transaction.execute(
+            "delete from deleted_agent_sessions where project_id = ?1 and worktree_path = ?2",
+            params![project_id, worktree_path],
+        )?;
+        transaction.commit()?;
+        self.prune_orphaned_pull_requests()?;
+        Ok(deleted)
+    }
+
     pub fn load_deleted_sessions(&self) -> Result<Vec<DeletedAgentSession>> {
         let mut statement = self.conn.prepare(
             r#"
@@ -2084,6 +2133,101 @@ mod pr_tests {
             .purge_deleted_sessions_older_than(Utc::now() + Duration::days(1))
             .unwrap();
         assert!(store.load_pr_links().unwrap().is_empty());
+    }
+
+    #[test]
+    fn purging_archived_sessions_for_worktree_matches_project_and_path() {
+        let store = test_store();
+        let now = Utc::now();
+        let target = "/tmp/starting/orphan";
+
+        let mut first = test_session("s1", now, now);
+        first.worktree_path = target.to_string();
+        let mut second = test_session("s2", now, now);
+        second.worktree_path = target.to_string();
+        let mut other_path = test_session("s3", now, now);
+        other_path.worktree_path = "/tmp/starting/elsewhere".to_string();
+        let mut other_project = test_session("s4", now, now);
+        other_project.project_id = "other-proj".to_string();
+        other_project.worktree_path = target.to_string();
+
+        for session in [&first, &second, &other_path, &other_project] {
+            store.upsert_session(session).unwrap();
+        }
+        let link = |store: &SessionStore, session_id: &str, number: u64| {
+            let key = PrKey::new("github.com", "owner/repo", number);
+            store
+                .upsert_pull_request(&spr(
+                    number,
+                    "github.com",
+                    "owner/repo",
+                    "OPEN",
+                    "branch",
+                    "main",
+                ))
+                .unwrap();
+            store
+                .link_pull_request(session_id, &key, PrLinkSource::Discovered)
+                .unwrap();
+        };
+        link(&store, "s1", 1);
+        link(&store, "s2", 2);
+        link(&store, "s3", 3);
+        link(&store, "s4", 4);
+
+        let mut store = store;
+        for session in [&first, &second, &other_path, &other_project] {
+            store.archive_and_delete_session(session).unwrap();
+        }
+
+        let purged = store
+            .purge_deleted_sessions_for_worktree("proj", target)
+            .unwrap();
+        let mut purged_ids = purged
+            .iter()
+            .map(|entry| entry.session.id.as_str())
+            .collect::<Vec<_>>();
+        purged_ids.sort();
+        assert_eq!(purged_ids, vec!["s1", "s2"]);
+
+        let mut remaining = store
+            .load_deleted_sessions()
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.session.id)
+            .collect::<Vec<_>>();
+        remaining.sort();
+        assert_eq!(
+            remaining,
+            vec!["s3", "s4"],
+            "rows for other paths and projects must survive"
+        );
+
+        let mut remaining_prs = store
+            .load_pr_links()
+            .unwrap()
+            .into_iter()
+            .map(|link| link.key.number)
+            .collect::<Vec<_>>();
+        remaining_prs.sort();
+        assert_eq!(
+            remaining_prs,
+            vec![3, 4],
+            "purged sessions must lose their PR links"
+        );
+
+        let mut remaining_numbers = store
+            .load_pull_requests()
+            .unwrap()
+            .into_iter()
+            .map(|pr| pr.number)
+            .collect::<Vec<_>>();
+        remaining_numbers.sort();
+        assert_eq!(
+            remaining_numbers,
+            vec![3, 4],
+            "PRs only linked to purged sessions must be pruned"
+        );
     }
 }
 
