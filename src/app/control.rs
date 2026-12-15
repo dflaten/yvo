@@ -695,7 +695,7 @@ impl App {
             .delegations
             .iter()
             .find(|delegation| delegation.id == plan.delegation_id)
-            .is_some_and(|delegation| delegation.state == DelegationState::Cancelled)
+            .is_none_or(|delegation| delegation.state == DelegationState::Cancelled)
         {
             self.abandon_split_out(&plan.request_id);
             return;
@@ -811,7 +811,7 @@ impl App {
             .delegations
             .iter()
             .find(|delegation| delegation.id == plan.delegation_id)
-            .is_some_and(|delegation| delegation.state == DelegationState::Cancelled)
+            .is_none_or(|delegation| delegation.state == DelegationState::Cancelled)
         {
             self.abandon_split_out(&plan.request_id);
             return;
@@ -913,7 +913,10 @@ impl App {
         self.split_out_create_started = false;
         self.split_out_in_flight = false;
         self.pending_split_out = None;
-        if let Some(delegation_id) = self.delegation_request_ids.remove(request_id)
+        let delegation_id = self.delegation_request_ids.remove(request_id);
+        let pending_respond = self.pending_control_responses.remove(request_id);
+        let was_tracked = delegation_id.is_some() || pending_respond.is_some();
+        if let Some(delegation_id) = delegation_id
             && let Some(delegation) = self
                 .delegations
                 .iter_mut()
@@ -927,10 +930,12 @@ impl App {
             delegation.finished_at = Some(Utc::now());
             let _ = self.session_store.upsert_delegation(delegation);
         }
-        if let Some(respond) = self.pending_control_responses.remove(request_id) {
+        if let Some(respond) = pending_respond {
             let _ = respond.send(ControlResponse::error(code, message.clone()));
         }
-        self.set_error(message);
+        if was_tracked {
+            self.set_error(message);
+        }
         let target = self.selected_left_target();
         self.rebuild_left_items();
         if let Some(target) = target {
@@ -939,7 +944,7 @@ impl App {
         self.pump_delegation_queue();
     }
 
-    fn abandon_split_out(&mut self, request_id: &str) {
+    pub(crate) fn abandon_split_out(&mut self, request_id: &str) {
         self.split_out_in_flight = false;
         self.split_out_create_started = false;
         self.pending_split_out = None;

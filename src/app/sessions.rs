@@ -2,6 +2,36 @@ use super::*;
 use crate::browser;
 use crate::editor;
 
+#[derive(Clone, Debug)]
+struct WorktreeRemovalJob {
+    session_id: String,
+    branch_name: String,
+    worktree_path: String,
+    project_path: String,
+}
+
+fn remove_worktree_jobs(
+    jobs: &[WorktreeRemovalJob],
+) -> std::result::Result<HashMap<String, bool>, (String, String)> {
+    let mut outcomes = HashMap::new();
+    for job in jobs {
+        match git::remove_worktree(
+            Path::new(&job.project_path),
+            Path::new(&job.worktree_path),
+            &job.branch_name,
+        )
+        .map(|result| result.branch_already_deleted)
+        .map_err(|error| format!("{error:#}"))
+        {
+            Ok(branch_already_deleted) => {
+                outcomes.insert(job.session_id.clone(), branch_already_deleted);
+            }
+            Err(message) => return Err((job.branch_name.clone(), message)),
+        }
+    }
+    Ok(outcomes)
+}
+
 impl App {
     pub(crate) fn open_recover_deleted_agent_prompt(&mut self) -> Result<()> {
         self.prompt = PromptState::RecoverDeletedAgent(RecoverDeletedAgentPrompt {
@@ -1393,6 +1423,109 @@ impl App {
         Ok(())
     }
 
+    /// IDs of the root session and every subagent beneath it, following
+    /// parent links, delegation edges, and mission groups rooted at the
+    /// session. Root comes first in the returned list.
+    pub(crate) fn session_deletion_ids(&self, root_session_id: &str) -> Vec<String> {
+        let mut ids = vec![root_session_id.to_string()];
+        let mut known: HashSet<String> = ids.iter().cloned().collect();
+        let rooted_group_ids: HashSet<String> = self
+            .groups
+            .iter()
+            .filter(|group| group.origin_session_id.as_deref() == Some(root_session_id))
+            .map(|group| group.id.clone())
+            .collect();
+        loop {
+            let mut changed = false;
+            for session in &self.sessions {
+                if known.contains(&session.id) {
+                    continue;
+                }
+                let child_of_known = session
+                    .parent_session_id
+                    .as_deref()
+                    .is_some_and(|parent| known.contains(parent));
+                let delegated_from_known = self.delegations.iter().any(|delegation| {
+                    known.contains(&delegation.parent_session_id)
+                        && delegation.child_session_id.as_deref() == Some(session.id.as_str())
+                });
+                let in_rooted_group = session
+                    .group_id
+                    .as_deref()
+                    .is_some_and(|group_id| rooted_group_ids.contains(group_id));
+                if child_of_known || delegated_from_known || in_rooted_group {
+                    known.insert(session.id.clone());
+                    ids.push(session.id.clone());
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        ids
+    }
+
+    pub(crate) fn descendant_session_count(&self, root_session_id: &str) -> usize {
+        if !self
+            .sessions
+            .iter()
+            .any(|session| session.id == root_session_id)
+        {
+            return 0;
+        }
+        self.session_deletion_ids(root_session_id)
+            .len()
+            .saturating_sub(1)
+    }
+
+    pub(crate) fn deletion_targets(&self, root_session_id: &str) -> Vec<AgentSession> {
+        self.session_deletion_ids(root_session_id)
+            .into_iter()
+            .filter_map(|id| {
+                self.sessions
+                    .iter()
+                    .find(|session| session.id == id)
+                    .cloned()
+            })
+            .collect()
+    }
+
+    /// Sessions whose worktrees should be removed when deleting `targets`.
+    /// Shared worktrees are removed at most once, and only when no surviving
+    /// session still uses the same path.
+    fn deletion_worktree_jobs(&self, targets: &[AgentSession]) -> Vec<WorktreeRemovalJob> {
+        let target_ids: HashSet<&str> = targets.iter().map(|session| session.id.as_str()).collect();
+        let mut seen_paths = HashSet::new();
+        let mut jobs = Vec::new();
+        for target in targets {
+            if !seen_paths.insert(target.worktree_path.clone()) {
+                continue;
+            }
+            let shared_outside_targets = self.sessions.iter().any(|session| {
+                session.worktree_path == target.worktree_path
+                    && !target_ids.contains(session.id.as_str())
+            });
+            if shared_outside_targets {
+                continue;
+            }
+            let Some(project) = self
+                .projects
+                .iter()
+                .find(|project| project.id == target.project_id)
+            else {
+                continue;
+            };
+            jobs.push(WorktreeRemovalJob {
+                session_id: target.id.clone(),
+                branch_name: target.branch_name.clone(),
+                worktree_path: target.worktree_path.clone(),
+                project_path: project.path.clone(),
+            });
+        }
+        jobs
+    }
+
     pub(crate) fn open_worktree_cleanup(&mut self) -> Result<()> {
         if self.worktree_cleanup_pending > 0 {
             self.set_warning(
@@ -1742,17 +1875,17 @@ impl App {
         }
     }
 
-    /// Delete the agent session identified by `session_id`, blocking the
-    /// calling thread for any git work. Used by bulk flows like project
-    /// deletion, where we must complete all removals before the parent
-    /// operation proceeds. User-initiated single-agent deletes go through
+    /// Delete the agent session identified by `session_id` and every subagent
+    /// beneath it, blocking the calling thread for any git work. Used by bulk
+    /// flows like project deletion, where we must complete all removals before
+    /// the parent operation proceeds. User-initiated deletes go through
     /// [`begin_delete_session`] so git work runs off the UI thread.
     ///
-    /// When `delete_worktree` is true AND no other sessions share the worktree,
-    /// the git worktree and branch are removed first. If the git removal fails,
-    /// the session record is preserved so the caller can retry without losing
-    /// the agent. When `delete_worktree` is false, the worktree and branch
-    /// are always preserved.
+    /// When `delete_worktree` is true AND no surviving session shares a
+    /// target's worktree, the git worktree and branch are removed first. If
+    /// the git removal fails, the session records are preserved so the caller
+    /// can retry without losing the agent. When `delete_worktree` is false,
+    /// worktrees and branches are always preserved.
     pub(crate) fn do_delete_session(
         &mut self,
         session_id: &str,
@@ -1765,61 +1898,68 @@ impl App {
             "deleting session {} at {} (delete_worktree={}, sync)",
             session.id, session.worktree_path, delete_worktree
         ));
-        let Some(project) = self
+        if !self
             .projects
             .iter()
-            .find(|project| project.id == session.project_id)
-            .cloned()
-        else {
+            .any(|project| project.id == session.project_id)
+        {
             return Ok(());
-        };
-        let other_sessions_on_worktree = self
-            .sessions
-            .iter()
-            .any(|s| s.id != session.id && s.worktree_path == session.worktree_path);
-
-        let should_remove_worktree = delete_worktree && !other_sessions_on_worktree;
+        }
+        let targets = self.deletion_targets(session_id);
+        if !targets.iter().any(|target| target.id == session.id) {
+            return Ok(());
+        }
 
         // Attempt git operations FIRST so a failure leaves the agent intact.
         // Worktrees are user data — if we can't remove the worktree cleanly, we
         // must not leave the user with a deleted agent record and an orphaned
         // worktree on disk.
         //
-        // Callers must ensure no async worker is already removing this
-        // worktree (`pending_deletions` should not contain this session).
+        // Callers must ensure no async worker is already removing any target
+        // worktree (`pending_deletions` should not contain a target session).
         // `delete_selected_project` checks this at entry; `begin_delete_session`
         // uses a separate async path entirely. If a caller violates this
         // contract two concurrent git calls will race, so we assert in debug.
         debug_assert!(
-            !self.pending_deletions.contains(session_id),
+            targets
+                .iter()
+                .all(|target| !self.pending_deletions.contains(&target.id)),
             "do_delete_session called while an async delete worker is in-flight for {}",
             session_id,
         );
-        let remove_outcome = if should_remove_worktree {
-            let result = git::remove_worktree(
-                Path::new(&project.path),
-                Path::new(&session.worktree_path),
-                &session.branch_name,
-            )?;
-            Some(result.branch_already_deleted)
+        let remove_outcomes = if delete_worktree {
+            let jobs = self.deletion_worktree_jobs(&targets);
+            match remove_worktree_jobs(&jobs) {
+                Ok(outcomes) => outcomes,
+                Err((branch_name, message)) => {
+                    return Err(anyhow::anyhow!("agent \"{branch_name}\": {message}"));
+                }
+            }
         } else {
-            None
+            HashMap::new()
         };
 
-        self.finish_delete_session(session_id, delete_worktree, remove_outcome, true)?;
+        self.finish_delete_sessions(
+            session_id,
+            &targets,
+            delete_worktree,
+            &remove_outcomes,
+            true,
+        )?;
         Ok(())
     }
 
-    /// Kick off deletion of `session_id` from the user-facing modal.
+    /// Kick off deletion of `session_id` and its subagents from the user-facing
+    /// modal.
     ///
-    /// When the git worktree needs to be removed, the `git worktree remove`
-    /// call is dispatched to a background thread and the session record is
-    /// left in place until the worker reports success via
-    /// [`WorkerEvent::WorktreeRemoveCompleted`]. This keeps the UI responsive
-    /// even when git stalls (slow disk, held lock, large worktree). When no
-    /// git work is required the session is cleaned up synchronously — that
-    /// path only touches in-memory state and SQLite, which is effectively
-    /// instantaneous.
+    /// When git worktrees need to be removed, the `git worktree remove` calls
+    /// are dispatched to a background thread and the session records are left
+    /// in place until the worker reports success via
+    /// [`WorkerEvent::WorktreeRemoveBatchCompleted`]. This keeps the UI
+    /// responsive even when git stalls (slow disk, held lock, large worktree).
+    /// When no git work is required the sessions are cleaned up synchronously
+    /// — that path only touches in-memory state and SQLite, which is
+    /// effectively instantaneous.
     pub(crate) fn begin_delete_session(&mut self, session_id: &str, delete_worktree: bool) {
         // Reject duplicate delete requests for the same session. The first
         // worker will clean up when it finishes; spawning a second one would
@@ -1832,69 +1972,110 @@ impl App {
         let Some(session) = self.sessions.iter().find(|s| s.id == session_id).cloned() else {
             return;
         };
-        let Some(project) = self
+        if !self
             .projects
             .iter()
-            .find(|project| project.id == session.project_id)
-            .cloned()
-        else {
+            .any(|project| project.id == session.project_id)
+        {
             return;
-        };
-        let other_sessions_on_worktree = self
-            .sessions
+        }
+        let targets = self.deletion_targets(session_id);
+        if !targets.iter().any(|target| target.id == session.id) {
+            return;
+        }
+        if targets
             .iter()
-            .any(|s| s.id != session.id && s.worktree_path == session.worktree_path);
-        let should_remove_worktree = delete_worktree && !other_sessions_on_worktree;
+            .any(|target| self.pending_deletions.contains(&target.id))
+        {
+            self.set_error(
+                "Deletion already in progress for this agent or one of its subagents. Wait for it to finish.",
+            );
+            return;
+        }
+        let worktree_jobs = if delete_worktree {
+            self.deletion_worktree_jobs(&targets)
+        } else {
+            Vec::new()
+        };
+        let subagent_count = targets.len().saturating_sub(1);
 
-        if should_remove_worktree {
+        if !worktree_jobs.is_empty() {
             logger::info(&format!(
-                "deleting session {} at {} (delete_worktree=true, async)",
-                session.id, session.worktree_path
+                "deleting session {} at {} (delete_worktree=true, async, {} subagent(s))",
+                session.id, session.worktree_path, subagent_count
             ));
             // Mark in-flight BEFORE spawning, so a fast follow-up action from
             // the same event loop tick can see the guard. The worker event
-            // handler clears the entry on completion (Ok or Err).
-            self.pending_deletions.insert(session.id.clone());
+            // handler clears the entries on completion (Ok or Err).
+            for target in &targets {
+                self.pending_deletions.insert(target.id.clone());
+            }
             let sid = session.id.clone();
-            let project_path = project.path.clone();
-            let worktree_path = session.worktree_path.clone();
-            let branch_name = session.branch_name.clone();
             let tx = self.worker_tx.clone();
-            std::thread::spawn(move || {
-                let result = git::remove_worktree(
-                    Path::new(&project_path),
-                    Path::new(&worktree_path),
-                    &branch_name,
-                )
-                .map(|r| r.branch_already_deleted)
-                .map_err(|e| format!("{e:#}"));
-                let _ = tx.send(WorkerEvent::WorktreeRemoveCompleted {
-                    session_id: sid,
-                    result,
+            if targets.len() == 1 {
+                let job = worktree_jobs.into_iter().next().expect("worktree job");
+                std::thread::spawn(move || {
+                    let result = match remove_worktree_jobs(&[job]) {
+                        Ok(mut outcomes) => Ok(outcomes.remove(&sid).unwrap_or(false)),
+                        Err((_, message)) => Err(message),
+                    };
+                    let _ = tx.send(WorkerEvent::WorktreeRemoveCompleted {
+                        session_id: sid,
+                        result,
+                    });
                 });
-            });
-            let busy_msg = format!(
-                "Removing worktree for agent \"{}\"\u{2026}",
-                session.branch_name
-            );
+            } else {
+                let session_ids: Vec<String> =
+                    targets.iter().map(|target| target.id.clone()).collect();
+                std::thread::spawn(move || {
+                    let results =
+                        remove_worktree_jobs(&worktree_jobs).map_err(|(branch_name, message)| {
+                            format!("agent \"{branch_name}\": {message}")
+                        });
+                    let _ = tx.send(WorkerEvent::WorktreeRemoveBatchCompleted {
+                        session_id: sid,
+                        session_ids,
+                        results,
+                    });
+                });
+            }
+            let busy_msg = if subagent_count > 0 {
+                format!(
+                    "Removing worktrees for agent \"{}\" and {subagent_count} subagent(s)\u{2026}",
+                    session.branch_name
+                )
+            } else {
+                format!(
+                    "Removing worktree for agent \"{}\"\u{2026}",
+                    session.branch_name
+                )
+            };
             self.set_busy(&busy_msg);
             self.deletion_busy_messages
                 .insert(session.id.clone(), busy_msg);
         } else {
             logger::info(&format!(
-                "deleting session {} at {} (delete_worktree={}, inline)",
-                session.id, session.worktree_path, delete_worktree
+                "deleting session {} at {} (delete_worktree={}, inline, {} subagent(s))",
+                session.id, session.worktree_path, delete_worktree, subagent_count
             ));
-            if let Err(e) = self.finish_delete_session(session_id, delete_worktree, None, true) {
+            let remove_outcomes = HashMap::new();
+            if let Err(e) = self.finish_delete_sessions(
+                session_id,
+                &targets,
+                delete_worktree,
+                &remove_outcomes,
+                true,
+            ) {
                 self.set_error(format!("{e:#}"));
             }
         }
     }
 
     /// Remove all local bookkeeping for a session whose git side has already
-    /// been handled (or does not need handling). Idempotent — if the session
-    /// is no longer present this is a no-op, which matters for the async path
-    /// where the user may have deleted the project before the worker replies.
+    /// been handled (or does not need handling), cascading to its subagents.
+    /// Idempotent — if the session is no longer present this is a no-op, which
+    /// matters for the async path where the user may have deleted the project
+    /// before the worker replies.
     ///
     /// `remove_outcome` is `Some(branch_already_deleted)` only on the branch
     /// where we actually removed the worktree; it drives the success message
@@ -1911,64 +2092,207 @@ impl App {
         remove_outcome: Option<bool>,
         update_status: bool,
     ) -> Result<()> {
-        let Some(session) = self.sessions.iter().find(|s| s.id == session_id).cloned() else {
+        let targets = self.deletion_targets(session_id);
+        if targets.is_empty() {
             return Ok(());
-        };
+        }
+        let mut remove_outcomes = HashMap::new();
+        if let Some(outcome) = remove_outcome {
+            remove_outcomes.insert(session_id.to_string(), outcome);
+        }
+        if delete_worktree && targets.len() > 1 {
+            let jobs: Vec<WorktreeRemovalJob> = self
+                .deletion_worktree_jobs(&targets)
+                .into_iter()
+                .filter(|job| !remove_outcomes.contains_key(&job.session_id))
+                .collect();
+            match remove_worktree_jobs(&jobs) {
+                Ok(outcomes) => remove_outcomes.extend(outcomes),
+                Err((branch_name, message)) => {
+                    return Err(anyhow::anyhow!("agent \"{branch_name}\": {message}"));
+                }
+            }
+        }
+        self.finish_delete_sessions(
+            session_id,
+            &targets,
+            delete_worktree,
+            &remove_outcomes,
+            update_status,
+        )
+    }
+
+    /// Remove delegations, queued work, and control responses attached to
+    /// deleted sessions. Returns whether a pending split-out slot was released.
+    fn remove_delegations_for_deleted_sessions(
+        &mut self,
+        deleted_session_ids: &HashSet<String>,
+    ) -> bool {
+        let removed_delegation_ids: HashSet<String> = self
+            .delegations
+            .iter()
+            .filter(|delegation| {
+                deleted_session_ids.contains(&delegation.parent_session_id)
+                    || delegation
+                        .child_session_id
+                        .as_deref()
+                        .is_some_and(|id| deleted_session_ids.contains(id))
+            })
+            .map(|delegation| delegation.id.clone())
+            .collect();
+        if removed_delegation_ids.is_empty() {
+            return false;
+        }
+        let request_ids: Vec<String> = self
+            .delegation_request_ids
+            .iter()
+            .filter(|(_, delegation_id)| removed_delegation_ids.contains(*delegation_id))
+            .map(|(request_id, _)| request_id.clone())
+            .collect();
+        for request_id in request_ids {
+            self.delegation_request_ids.remove(&request_id);
+            if let Some(respond) = self.pending_control_responses.remove(&request_id) {
+                let _ = respond.send(ControlResponse::error(
+                    "cancelled",
+                    "The delegation was removed because its parent agent was deleted.",
+                ));
+            }
+        }
+        let queue_before = self.delegation_queue.len();
+        self.delegation_queue
+            .retain(|item| !removed_delegation_ids.contains(&item.delegation_id));
+        let pending_plans_before = self.pending_delegation_plans.len();
+        self.pending_delegation_plans
+            .retain(|plan| !removed_delegation_ids.contains(&plan.delegation_id));
+        let pending_plan_removed = self
+            .pending_split_out
+            .as_ref()
+            .is_some_and(|plan| removed_delegation_ids.contains(&plan.delegation_id));
+        if pending_plan_removed {
+            self.pending_split_out = None;
+        }
+        self.delegations
+            .retain(|delegation| !removed_delegation_ids.contains(&delegation.id));
+        let active_slot_removed =
+            pending_plan_removed || self.pending_delegation_plans.len() < pending_plans_before;
+        if active_slot_removed {
+            self.split_out_in_flight = false;
+        }
+        active_slot_removed || self.delegation_queue.len() < queue_before
+    }
+
+    pub(crate) fn finish_delete_sessions(
+        &mut self,
+        root_session_id: &str,
+        targets: &[AgentSession],
+        delete_worktree: bool,
+        remove_outcomes: &HashMap<String, bool>,
+        update_status: bool,
+    ) -> Result<()> {
+        if targets.is_empty() {
+            return Ok(());
+        }
+        let root_session = targets
+            .iter()
+            .find(|session| session.id == root_session_id)
+            .cloned()
+            .unwrap_or_else(|| targets[0].clone());
         let project = self
             .projects
             .iter()
-            .find(|project| project.id == session.project_id)
+            .find(|project| project.id == root_session.project_id)
             .cloned();
-        let other_sessions_on_worktree = self
-            .sessions
-            .iter()
-            .any(|s| s.id != session.id && s.worktree_path == session.worktree_path);
+        let target_ids: Vec<String> = targets.iter().map(|session| session.id.clone()).collect();
+        let target_id_set: HashSet<String> = target_ids.iter().cloned().collect();
+        let subagent_count = targets.len().saturating_sub(1);
+        let other_sessions_on_worktree = self.sessions.iter().any(|session| {
+            !target_id_set.contains(&session.id)
+                && session.worktree_path == root_session.worktree_path
+        });
+        let root_outcome = remove_outcomes.get(&root_session.id).copied();
 
-        // Persist the deletion FIRST so a DB failure leaves in-memory state
-        // untouched and the session remains visible in the UI. If we cleared
-        // in-memory state first and the DB call then failed, the session
-        // would vanish from the UI but reappear on restart.
-        if delete_worktree {
-            self.session_store.permanently_delete_session(&session.id)?;
-            Self::spawn_delete_startup_command_logs(
-                self.paths.clone(),
-                session.project_id.clone(),
-                session.id.clone(),
-            );
-            self.archived_sessions
-                .retain(|archived| archived.id != session.id);
-        } else {
-            self.session_store.archive_and_delete_session(&session)?;
-            if let Some(existing) = self
-                .archived_sessions
-                .iter_mut()
-                .find(|archived| archived.id == session.id)
-            {
-                *existing = session.clone();
-            } else {
-                self.archived_sessions.push(session.clone());
-            }
-        }
-
-        self.cancel_provider_session_id_discovery(&session.id);
-        self.providers.remove(&session.id);
-        self.running_provider_pins.remove(&session.id);
-        self.last_pty_activity.remove(&session.id);
-        self.resume_fallback_candidates.remove(&session.id);
-        self.clear_companion_terminals_for_session(&session.id);
         // Capture the selection before the session list shrinks; the cached
         // item indices become stale as soon as the vector changes.
         let selected_before = self.selected_left_target();
-        let deleted_was_selected = matches!(
-            &selected_before,
-            Some(LeftSelectionTarget::Session(id)) if id == &session.id
-        );
+        let selected_deleted_session = match &selected_before {
+            Some(LeftSelectionTarget::Session(id)) if target_id_set.contains(id) => self
+                .sessions
+                .iter()
+                .find(|session| &session.id == id)
+                .cloned(),
+            _ => None,
+        };
+        let deleted_was_selected = selected_deleted_session.is_some();
         let previous_target = if deleted_was_selected {
             self.previous_left_target()
         } else {
             None
         };
-        self.sessions.retain(|candidate| candidate.id != session.id);
+
+        // Persist the deletion FIRST so a DB failure leaves in-memory state
+        // untouched and the sessions remain visible in the UI. If we cleared
+        // in-memory state first and the DB call then failed, the sessions
+        // would vanish from the UI but reappear on restart.
+        if delete_worktree {
+            self.session_store
+                .permanently_delete_sessions(&target_ids)?;
+            for session in targets {
+                Self::spawn_delete_startup_command_logs(
+                    self.paths.clone(),
+                    session.project_id.clone(),
+                    session.id.clone(),
+                );
+                self.archived_sessions
+                    .retain(|archived| archived.id != session.id);
+            }
+        } else {
+            self.session_store.archive_and_delete_sessions(targets)?;
+            for session in targets {
+                if let Some(existing) = self
+                    .archived_sessions
+                    .iter_mut()
+                    .find(|archived| archived.id == session.id)
+                {
+                    *existing = session.clone();
+                } else {
+                    self.archived_sessions.push(session.clone());
+                }
+            }
+        }
+
+        let released_split_out_slot = self.remove_delegations_for_deleted_sessions(&target_id_set);
+
+        for session in targets {
+            self.cancel_provider_session_id_discovery(&session.id);
+            self.providers.remove(&session.id);
+            self.running_provider_pins.remove(&session.id);
+            self.last_pty_activity.remove(&session.id);
+            self.resume_fallback_candidates.remove(&session.id);
+            self.clear_companion_terminals_for_session(&session.id);
+        }
+        let live_group_refs: HashSet<String> = self
+            .sessions
+            .iter()
+            .filter(|session| !target_id_set.contains(&session.id))
+            .filter_map(|session| session.group_id.clone())
+            .chain(
+                self.archived_sessions
+                    .iter()
+                    .filter_map(|session| session.group_id.clone()),
+            )
+            .chain(
+                self.delegations
+                    .iter()
+                    .map(|delegation| delegation.group_id.clone()),
+            )
+            .collect();
+        self.groups
+            .retain(|group| live_group_refs.contains(&group.id));
+        self.sessions
+            .retain(|candidate| !target_id_set.contains(&candidate.id));
+        if released_split_out_slot {
+            self.pump_delegation_queue();
+        }
         self.update_branch_sync_sessions();
         self.update_pr_sync_sessions();
         self.reload_pull_request_state();
@@ -1981,10 +2305,11 @@ impl App {
             } else {
                 // Fall back to the project header (or the starting header when
                 // the project is gone entirely).
-                let project_target = if session.project_id == STARTING_PROJECT_ID {
+                let fallback_session = selected_deleted_session.as_ref().unwrap_or(&root_session);
+                let project_target = if fallback_session.is_starting() {
                     LeftSelectionTarget::Starting
                 } else {
-                    LeftSelectionTarget::Project(session.project_id.clone())
+                    LeftSelectionTarget::Project(fallback_session.project_id.clone())
                 };
                 if !self.select_left_target(&project_target) {
                     self.ensure_selectable_left_item();
@@ -2001,64 +2326,91 @@ impl App {
         // Some(outcome). Return Err so the violation surfaces in callers
         // and tests rather than being silently treated as a success.
         // Note: session cleanup above already ran (DB + memory), so the
-        // session is gone; the Err signals the broken invariant, not an
+        // sessions are gone; the Err signals the broken invariant, not an
         // incomplete deletion.
-        if !other_sessions_on_worktree && delete_worktree && remove_outcome.is_none() {
+        if targets.len() == 1
+            && !other_sessions_on_worktree
+            && delete_worktree
+            && root_outcome.is_none()
+        {
             return Err(anyhow::anyhow!(
                 "Internal error: worktree deletion flagged but no removal result provided."
             ));
         }
 
         if update_status {
-            match (other_sessions_on_worktree, delete_worktree, remove_outcome) {
-                (true, true, _) => {
-                    self.set_info(format!(
-                        "Deleted {} agent \"{}\". Worktree preserved because other sessions still use it.",
-                        session.provider.as_str(),
-                        session.branch_name,
-                    ));
-                }
-                (true, false, _) => {
-                    self.set_info(format!(
-                        "Deleted {} session for agent \"{}\". Worktree preserved for remaining sessions.",
-                        session.provider.as_str(),
-                        session.branch_name,
-                    ));
-                }
-                (false, false, _) => {
-                    let location_label = if session.is_starting() {
-                        "Starting folder"
-                    } else {
-                        "Worktree"
-                    };
-                    self.set_info(format!(
-                        "Deleted {} agent \"{}\". {location_label} preserved at {}.",
-                        session.provider.as_str(),
-                        session.branch_name,
-                        session.worktree_path,
-                    ));
-                }
-                (false, true, Some(branch_already_deleted)) => {
-                    if branch_already_deleted {
+            if targets.len() == 1 {
+                match (other_sessions_on_worktree, delete_worktree, root_outcome) {
+                    (true, true, _) => {
                         self.set_info(format!(
-                            "Deleted agent (branch \"{}\" was already removed).",
-                            session.branch_name,
-                        ));
-                    } else {
-                        let project_name = project
-                            .as_ref()
-                            .map(|p| p.name.as_str())
-                            .unwrap_or("<unknown>");
-                        self.set_info(format!(
-                            "Deleted {} agent from project \"{}\" with branch \"{}\".",
-                            session.provider.as_str(),
-                            project_name,
-                            session.branch_name,
+                            "Deleted {} agent \"{}\". Worktree preserved because other sessions still use it.",
+                            root_session.provider.as_str(),
+                            root_session.branch_name,
                         ));
                     }
+                    (true, false, _) => {
+                        self.set_info(format!(
+                            "Deleted {} session for agent \"{}\". Worktree preserved for remaining sessions.",
+                            root_session.provider.as_str(),
+                            root_session.branch_name,
+                        ));
+                    }
+                    (false, false, _) => {
+                        let location_label = if root_session.is_starting() {
+                            "Starting folder"
+                        } else {
+                            "Worktree"
+                        };
+                        self.set_info(format!(
+                            "Deleted {} agent \"{}\". {location_label} preserved at {}.",
+                            root_session.provider.as_str(),
+                            root_session.branch_name,
+                            root_session.worktree_path,
+                        ));
+                    }
+                    (false, true, Some(branch_already_deleted)) => {
+                        if branch_already_deleted {
+                            self.set_info(format!(
+                                "Deleted agent (branch \"{}\" was already removed).",
+                                root_session.branch_name,
+                            ));
+                        } else {
+                            let project_name = project
+                                .as_ref()
+                                .map(|p| p.name.as_str())
+                                .unwrap_or("<unknown>");
+                            self.set_info(format!(
+                                "Deleted {} agent from project \"{}\" with branch \"{}\".",
+                                root_session.provider.as_str(),
+                                project_name,
+                                root_session.branch_name,
+                            ));
+                        }
+                    }
+                    // Guarded by the early return above; kept for exhaustiveness.
+                    (false, true, None) => {}
                 }
-                // Guarded by the early return above; kept for exhaustiveness.
-                (false, true, None) => {}
+            } else if delete_worktree {
+                let removed_worktrees = remove_outcomes.len();
+                if removed_worktrees == 0 {
+                    self.set_info(format!(
+                        "Deleted {} agent \"{}\" and {subagent_count} subagent(s). Worktrees were preserved because other sessions still use them.",
+                        root_session.provider.as_str(),
+                        root_session.branch_name,
+                    ));
+                } else {
+                    self.set_info(format!(
+                        "Deleted {} agent \"{}\" and {subagent_count} subagent(s), removing {removed_worktrees} worktree(s) and their branches.",
+                        root_session.provider.as_str(),
+                        root_session.branch_name,
+                    ));
+                }
+            } else {
+                self.set_info(format!(
+                    "Deleted {} agent \"{}\" and {subagent_count} subagent(s). Worktrees and branches were preserved on disk.",
+                    root_session.provider.as_str(),
+                    root_session.branch_name,
+                ));
             }
         }
         Ok(())
@@ -6297,6 +6649,147 @@ mod tests {
             app.pending_deletions.len(),
             1,
             "duplicate request must not spawn a second worker",
+        );
+    }
+
+    #[test]
+    fn deleting_orchestrator_removes_all_subagent_descendants() {
+        let project = make_project("project-1", "claude");
+        let mut orchestrator = make_session("orchestrator", "claude", "/tmp/wt/orchestrator");
+        orchestrator.role = crate::model::AgentRole::Orchestrator;
+        let mut child = make_session("child", "claude", "/tmp/wt/child");
+        child.parent_session_id = Some("orchestrator".to_string());
+        let mut grandchild = make_session("grandchild", "claude", "/tmp/wt/grandchild");
+        grandchild.parent_session_id = Some("child".to_string());
+        let unrelated = make_session("unrelated", "claude", "/tmp/wt/unrelated");
+        let mut app = test_app_with_sessions(
+            vec![
+                orchestrator.clone(),
+                child.clone(),
+                grandchild.clone(),
+                unrelated.clone(),
+            ],
+            vec![project],
+        );
+        for session in [&orchestrator, &child, &grandchild, &unrelated] {
+            app.session_store.upsert_session(session).unwrap();
+        }
+        let now = Utc::now();
+        let delegation = crate::model::Delegation {
+            id: "delegation-1".to_string(),
+            group_id: "group-1".to_string(),
+            parent_session_id: "orchestrator".to_string(),
+            child_session_id: Some("child".to_string()),
+            depth: 1,
+            iteration: 1,
+            title: "Child work".to_string(),
+            request_key: None,
+            brief_path: "/tmp/brief.md".to_string(),
+            project_id: Some("project-1".to_string()),
+            repo_path: Some("/tmp/project".to_string()),
+            base_mode: crate::model::BaseMode::Leading,
+            base_ref: None,
+            base_label: None,
+            requested_name: Some("child".to_string()),
+            provider: Some("claude".to_string()),
+            launch_mode: None,
+            state: crate::model::DelegationState::Running,
+            state_reason: None,
+            result_id: None,
+            result_status: None,
+            result_summary: None,
+            result_path: None,
+            error: None,
+            created_at: now,
+            updated_at: now,
+            started_at: Some(now),
+            finished_at: None,
+            integrated_at: None,
+            integration_commit: None,
+        };
+        app.session_store.upsert_delegation(&delegation).unwrap();
+        app.delegations.push(delegation);
+
+        app.begin_delete_session("orchestrator", false);
+
+        let remaining: Vec<&str> = app.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(remaining, vec!["unrelated"]);
+        let archived: std::collections::HashSet<&str> = app
+            .archived_sessions
+            .iter()
+            .map(|session| session.id.as_str())
+            .collect();
+        assert!(archived.contains("orchestrator"));
+        assert!(archived.contains("child"));
+        assert!(archived.contains("grandchild"));
+        assert!(!archived.contains("unrelated"));
+        assert!(app.delegations.is_empty());
+        assert!(app.session_store.load_delegations().unwrap().is_empty());
+        assert_eq!(app.session_store.load_sessions().unwrap().len(), 1);
+        assert_eq!(app.session_store.load_deleted_sessions().unwrap().len(), 3);
+        assert!(
+            !app.pending_deletions.contains("orchestrator")
+                && !app.pending_deletions.contains("child")
+                && !app.pending_deletions.contains("grandchild")
+        );
+    }
+
+    #[test]
+    fn deleting_subagent_removes_its_descendants_but_keeps_orchestrator_and_siblings() {
+        let project = make_project("project-1", "claude");
+        let mut orchestrator = make_session("orchestrator", "claude", "/tmp/wt/orchestrator");
+        orchestrator.role = crate::model::AgentRole::Orchestrator;
+        let mut child = make_session("child", "claude", "/tmp/wt/child");
+        child.parent_session_id = Some("orchestrator".to_string());
+        let mut grandchild = make_session("grandchild", "claude", "/tmp/wt/grandchild");
+        grandchild.parent_session_id = Some("child".to_string());
+        let mut sibling = make_session("sibling", "claude", "/tmp/wt/sibling");
+        sibling.parent_session_id = Some("orchestrator".to_string());
+        let mut app = test_app_with_sessions(
+            vec![orchestrator, child, grandchild, sibling],
+            vec![project],
+        );
+
+        app.begin_delete_session("child", false);
+
+        let mut remaining: Vec<&str> = app.sessions.iter().map(|s| s.id.as_str()).collect();
+        remaining.sort();
+        assert_eq!(remaining, vec!["orchestrator", "sibling"]);
+        let mut archived: Vec<&str> = app
+            .archived_sessions
+            .iter()
+            .map(|session| session.id.as_str())
+            .collect();
+        archived.sort();
+        assert_eq!(archived, vec!["child", "grandchild"]);
+    }
+
+    #[test]
+    fn delete_orchestrator_confirmation_warns_about_all_subagents() {
+        let project = make_project("project-1", "claude");
+        let mut orchestrator = make_session("orchestrator", "claude", "/tmp/wt/orchestrator");
+        orchestrator.role = crate::model::AgentRole::Orchestrator;
+        let mut child_a = make_session("child-a", "claude", "/tmp/wt/child-a");
+        child_a.parent_session_id = Some("orchestrator".to_string());
+        let mut child_b = make_session("child-b", "claude", "/tmp/wt/child-b");
+        child_b.parent_session_id = Some("orchestrator".to_string());
+        let mut app =
+            test_app_with_sessions(vec![orchestrator.clone(), child_a, child_b], vec![project]);
+        app.prompt = PromptState::ConfirmDeleteAgent {
+            session_id: orchestrator.id.clone(),
+            branch_name: orchestrator.branch_name.clone(),
+            focus: DeleteAgentFocus::Cancel,
+        };
+
+        let rows = render_rows(&mut app, 110, 40);
+        let screen = rows.join("\n");
+        assert!(
+            screen.contains("all 2 subagents"),
+            "confirmation should warn that all subagents are removed:\n{screen}"
+        );
+        assert!(
+            screen.contains("under it"),
+            "confirmation should explain the subagents are under the deleted agent:\n{screen}"
         );
     }
 

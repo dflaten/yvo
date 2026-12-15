@@ -2431,6 +2431,14 @@ pub(crate) enum WorkerEvent {
         session_id: String,
         result: Result<bool, String>,
     },
+    /// Background worktree removals for an orchestrator cascade delete have
+    /// finished. `results` maps each target session id whose worktree was
+    /// removed to whether its branch was already gone.
+    WorktreeRemoveBatchCompleted {
+        session_id: String,
+        session_ids: Vec<String>,
+        results: std::result::Result<HashMap<String, bool>, String>,
+    },
     WorktreeCleanupRemoveCompleted {
         candidate: WorktreeCleanupCandidate,
         result: Result<bool, String>,
