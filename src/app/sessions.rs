@@ -1413,6 +1413,7 @@ impl App {
         let projects = self.projects.clone();
         let worktrees_root = self.paths.worktrees_root.clone();
         let starting_root = self.paths.starting_root();
+        let pending_restore_paths = self.pending_restore_worktree_paths();
         let mut active_session_ids: std::collections::HashSet<String> =
             self.providers.keys().cloned().collect();
         active_session_ids.extend(
@@ -1432,6 +1433,7 @@ impl App {
                 &sessions,
                 &projects,
                 &active_session_ids,
+                &pending_restore_paths,
                 Utc::now(),
             );
             let _ = tx.send(WorkerEvent::WorktreeCleanupCandidatesReady { candidates });
@@ -1481,8 +1483,20 @@ impl App {
             &self.sessions,
             &self.projects,
             &active_session_ids,
+            &self.pending_restore_worktree_paths(),
             now,
         )
+    }
+
+    /// Starting-folder paths belonging to archived sessions whose restore is
+    /// currently in flight. Cleanup skips these so an in-flight restore cannot
+    /// land a live session on a folder cleanup just deleted.
+    fn pending_restore_worktree_paths(&self) -> std::collections::HashSet<String> {
+        self.archived_sessions
+            .iter()
+            .filter(|session| self.pending_restorations.contains_key(&session.id))
+            .map(|session| session.worktree_path.clone())
+            .collect()
     }
 
     pub(crate) fn begin_worktree_cleanup(&mut self, candidates: Vec<WorktreeCleanupCandidate>) {
@@ -1508,6 +1522,7 @@ impl App {
 
         let mut cleanup_jobs = Vec::new();
         let starting_root = self.paths.starting_root();
+        let pending_restore_paths = self.pending_restore_worktree_paths();
         for candidate in candidates {
             if candidate
                 .session_ids
@@ -1517,6 +1532,12 @@ impl App {
                 continue;
             }
             if candidate.project_id == STARTING_PROJECT_ID {
+                if pending_restore_paths.contains(&candidate.worktree_path) {
+                    // A restore may have started after the scan. Removing the
+                    // folder now would strand the restored agent, so treat it
+                    // like any other in-flight removal and skip it.
+                    continue;
+                }
                 cleanup_jobs.push((candidate, starting_root.to_string_lossy().to_string()));
                 continue;
             }
@@ -1641,6 +1662,28 @@ impl App {
         }
 
         if candidate.project_id == STARTING_PROJECT_ID {
+            let purged = self
+                .session_store
+                .purge_deleted_sessions_for_worktree(
+                    &candidate.project_id,
+                    &candidate.worktree_path,
+                )
+                .map_err(|error| {
+                    anyhow::anyhow!(
+                        "starting folder \"{}\" was removed, but its archived agent records could not be purged: {error:#}",
+                        candidate.branch_name
+                    )
+                })?;
+            for entry in purged {
+                Self::spawn_delete_startup_command_logs(
+                    self.paths.clone(),
+                    entry.session.project_id.clone(),
+                    entry.session.id.clone(),
+                );
+                self.archived_sessions
+                    .retain(|archived| archived.id != entry.session.id);
+            }
+            self.reload_pull_request_state();
             self.set_info(format!(
                 "Removed inactive starting folder \"{}\".",
                 candidate.branch_name
@@ -3780,6 +3823,7 @@ fn build_worktree_cleanup_candidates(
     sessions: &[AgentSession],
     projects: &[Project],
     active_session_ids: &std::collections::HashSet<String>,
+    pending_restore_paths: &std::collections::HashSet<String>,
     now: chrono::DateTime<Utc>,
 ) -> Vec<WorktreeCleanupCandidate> {
     let cutoff = now - chrono::Duration::weeks(2);
@@ -3875,6 +3919,12 @@ fn build_worktree_cleanup_candidates(
         for entry in entries.flatten() {
             let path = entry.path();
             if !path.is_dir() {
+                continue;
+            }
+            if pending_restore_paths.contains(path.to_string_lossy().as_ref()) {
+                // A restore is in flight for an archived session on this
+                // folder. Removing it now could land a live session on a
+                // folder that cleanup just deleted.
                 continue;
             }
             if known_worktree_paths.contains(&canonical_or_original(&path)) {
@@ -4659,6 +4709,7 @@ mod tests {
         let orphan = starting_root.join("orphan");
         std::fs::create_dir_all(&orphan).expect("orphan dir");
         std::fs::write(orphan.join("note.txt"), "old\n").expect("orphan file");
+        archive_starting_session(&mut app, "archived-orphan", &orphan);
 
         let candidates = app.worktree_cleanup_candidates(Utc::now() + chrono::Duration::days(30));
         assert_eq!(candidates.len(), 1);
@@ -4676,6 +4727,19 @@ mod tests {
             !orphan.exists(),
             "cleanup should remove the starting folder"
         );
+        assert!(
+            app.session_store
+                .load_deleted_sessions()
+                .expect("load deleted sessions")
+                .is_empty(),
+            "cleanup should purge archived records for the removed folder"
+        );
+        assert!(
+            app.archived_sessions
+                .iter()
+                .all(|session| session.id != "archived-orphan"),
+            "the in-memory archived list should drop purged records"
+        );
         assert!(matches!(
             app.prompt,
             PromptState::WorktreeCleanupSummary {
@@ -4688,6 +4752,161 @@ mod tests {
             app.status.message(),
             "Cleanup complete. Removed 1 inactive worktree(s) or starting folder(s)."
         );
+    }
+
+    #[test]
+    fn cleanup_keeps_archived_starting_records_for_other_folders_and_live_sessions() {
+        let mut app = test_app_with_sessions(Vec::new(), Vec::new());
+        let starting_root = app.paths.starting_root();
+        std::fs::create_dir_all(&starting_root).expect("starting root");
+        let orphan = starting_root.join("orphan");
+        let untouched = starting_root.join("untouched");
+        let live = starting_root.join("live");
+        for path in [&orphan, &untouched, &live] {
+            std::fs::create_dir_all(path).expect("starting folder");
+            std::fs::write(path.join("note.txt"), "old\n").expect("note file");
+        }
+        archive_starting_session(&mut app, "archived-orphan", &orphan);
+        archive_starting_session(&mut app, "archived-untouched", &untouched);
+        archive_starting_session(&mut app, "archived-live", &live);
+
+        let mut live_session = make_session("live-session", "claude", &live.to_string_lossy());
+        live_session.project_id = STARTING_PROJECT_ID.to_string();
+        app.sessions.push(live_session);
+
+        let candidates = app.worktree_cleanup_candidates(Utc::now() + chrono::Duration::days(30));
+        let selected = candidates
+            .into_iter()
+            .filter(|candidate| candidate.branch_name == "orphan")
+            .collect::<Vec<_>>();
+        assert_eq!(
+            selected.len(),
+            1,
+            "only the orphan folder should be selected"
+        );
+
+        app.begin_worktree_cleanup(selected);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.worktree_cleanup_pending > 0 && std::time::Instant::now() < deadline {
+            app.drain_events();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.drain_events();
+
+        assert_eq!(app.worktree_cleanup_pending, 0);
+        assert!(!orphan.exists(), "the selected folder should be removed");
+        assert!(untouched.exists(), "unselected folders must survive");
+        assert!(live.exists(), "folders used by a live agent must survive");
+
+        let mut remaining = app
+            .session_store
+            .load_deleted_sessions()
+            .expect("load deleted sessions")
+            .into_iter()
+            .map(|entry| entry.session.id)
+            .collect::<Vec<_>>();
+        remaining.sort();
+        assert_eq!(remaining, vec!["archived-live", "archived-untouched"]);
+
+        let mut archived = app
+            .archived_sessions
+            .iter()
+            .map(|session| session.id.clone())
+            .collect::<Vec<_>>();
+        archived.sort();
+        assert_eq!(archived, vec!["archived-live", "archived-untouched"]);
+    }
+
+    #[test]
+    fn cleanup_skips_starting_folders_with_a_pending_restore() {
+        let mut app = test_app_with_sessions(Vec::new(), Vec::new());
+        let starting_root = app.paths.starting_root();
+        std::fs::create_dir_all(&starting_root).expect("starting root");
+        let restoring = starting_root.join("restoring");
+        let orphan = starting_root.join("orphan");
+        for path in [&restoring, &orphan] {
+            std::fs::create_dir_all(path).expect("starting folder");
+            std::fs::write(path.join("note.txt"), "old\n").expect("note file");
+        }
+        archive_starting_session(&mut app, "archived-restoring", &restoring);
+        archive_starting_session(&mut app, "archived-orphan", &orphan);
+        app.pending_restorations.insert(
+            "archived-restoring".to_string(),
+            STARTING_PROJECT_ID.to_string(),
+        );
+
+        let candidates = app.worktree_cleanup_candidates(Utc::now() + chrono::Duration::days(30));
+
+        let names = candidates
+            .iter()
+            .filter(|candidate| candidate.project_id == STARTING_PROJECT_ID)
+            .map(|candidate| candidate.branch_name.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            vec!["orphan".to_string()],
+            "a folder with an in-flight restore must not be offered for cleanup"
+        );
+    }
+
+    #[test]
+    fn begin_cleanup_skips_starting_folders_whose_restore_started_after_the_scan() {
+        let mut app = test_app_with_sessions(Vec::new(), Vec::new());
+        let starting_root = app.paths.starting_root();
+        std::fs::create_dir_all(&starting_root).expect("starting root");
+        let restoring = starting_root.join("restoring");
+        let orphan = starting_root.join("orphan");
+        for path in [&restoring, &orphan] {
+            std::fs::create_dir_all(path).expect("starting folder");
+            std::fs::write(path.join("note.txt"), "old\n").expect("note file");
+        }
+        archive_starting_session(&mut app, "archived-restoring", &restoring);
+        archive_starting_session(&mut app, "archived-orphan", &orphan);
+
+        let candidates = app.worktree_cleanup_candidates(Utc::now() + chrono::Duration::days(30));
+        assert_eq!(
+            candidates.len(),
+            2,
+            "both folders should be offered when the scan runs"
+        );
+
+        // Simulate a restore starting between the scan and the user confirming.
+        app.pending_restorations.insert(
+            "archived-restoring".to_string(),
+            STARTING_PROJECT_ID.to_string(),
+        );
+
+        app.begin_worktree_cleanup(candidates);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.worktree_cleanup_pending > 0 && std::time::Instant::now() < deadline {
+            app.drain_events();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.drain_events();
+
+        assert_eq!(app.worktree_cleanup_pending, 0);
+        assert!(
+            restoring.exists(),
+            "a folder with a restore in flight at begin time must be skipped"
+        );
+        assert!(!orphan.exists(), "the other folder should still be removed");
+        assert!(matches!(
+            app.prompt,
+            PromptState::WorktreeCleanupSummary {
+                ref removed,
+                ref failed,
+                scroll_offset: 0
+            } if removed.len() == 1 && failed.is_empty()
+        ));
+    }
+
+    fn archive_starting_session(app: &mut App, id: &str, worktree: &Path) {
+        let mut session = make_session(id, "claude", &worktree.to_string_lossy());
+        session.project_id = STARTING_PROJECT_ID.to_string();
+        app.session_store
+            .archive_and_delete_session(&session)
+            .expect("archive starting session");
+        app.archived_sessions.push(session);
     }
 
     #[test]
