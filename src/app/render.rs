@@ -5897,6 +5897,7 @@ impl App {
                     .iter()
                     .find(|session| session.id == *session_id)
                     .is_some_and(|session| session.is_starting());
+                let subagent_count = self.descendant_session_count(session_id);
                 self.render_dim_overlay(frame);
                 let dialog_width = 56.min(frame.area().width.max(1));
                 let inner_width = dialog_width.saturating_sub(2);
@@ -5912,9 +5913,27 @@ impl App {
                     ]),
                     Line::from(""),
                 ];
+                if subagent_count > 0 {
+                    let subagent_label = if subagent_count == 1 {
+                        "subagent"
+                    } else {
+                        "subagents"
+                    };
+                    body_lines.push(Line::from(Span::styled(
+                        format!(
+                            " This will also delete all {subagent_count} {subagent_label} under it."
+                        ),
+                        Style::default().fg(self.theme.warning_fg),
+                    )));
+                    body_lines.push(Line::from(""));
+                }
                 body_lines.push(Line::from(Span::styled(
-                    if is_starting {
+                    if is_starting && subagent_count > 0 {
+                        " The starting folder, worktrees, and branches will be preserved on disk."
+                    } else if is_starting {
                         " The starting folder and its files will be preserved on disk."
+                    } else if subagent_count > 0 {
+                        " Worktrees and branches will be preserved on disk."
                     } else {
                         " Worktree and branch will be preserved on disk."
                     },

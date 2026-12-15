@@ -850,6 +850,61 @@ impl App {
                         }
                     }
                 }
+                WorkerEvent::WorktreeRemoveBatchCompleted {
+                    session_id,
+                    session_ids,
+                    results,
+                } => {
+                    for id in &session_ids {
+                        self.pending_deletions.remove(id);
+                    }
+                    let our_busy_msg = self.deletion_busy_messages.remove(&session_id);
+                    for id in &session_ids {
+                        if id != &session_id {
+                            self.deletion_busy_messages.remove(id);
+                        }
+                    }
+                    let our_busy_still_showing = our_busy_msg.as_ref().is_some_and(|msg| {
+                        self.status.tone() == crate::statusline::StatusTone::Busy
+                            && self.status.message() == msg.as_str()
+                    });
+                    match results {
+                        Ok(remove_outcomes) => {
+                            if self.sessions.iter().any(|s| s.id == session_id) {
+                                let targets = self.deletion_targets(&session_id);
+                                if let Err(e) = self.finish_delete_sessions(
+                                    &session_id,
+                                    &targets,
+                                    true,
+                                    &remove_outcomes,
+                                    our_busy_still_showing,
+                                ) {
+                                    self.set_error(format!(
+                                        "Worktree removed but session cleanup failed: {e:#}"
+                                    ));
+                                }
+                            } else if our_busy_still_showing {
+                                self.set_info("Worktree removal finished.");
+                            }
+                        }
+                        Err(msg) => {
+                            if let Some(session) =
+                                self.sessions.iter().find(|s| s.id == session_id)
+                            {
+                                let name = session
+                                    .title
+                                    .as_deref()
+                                    .unwrap_or(&session.branch_name);
+                                self.set_error(format!(
+                                    "Worktree delete failed for {} agent \"{name}\": {msg}",
+                                    session.provider.as_str(),
+                                ));
+                            } else {
+                                self.set_error(format!("Worktree delete failed: {msg}"));
+                            }
+                        }
+                    }
+                }
                 WorkerEvent::WorktreeCleanupRemoveCompleted { candidate, result } => {
                     for session_id in &candidate.session_ids {
                         self.pending_deletions.remove(session_id);
@@ -1729,6 +1784,41 @@ impl App {
         } = request.kind.clone()
         {
             self.create_agent_in_flight = false;
+            if let Some(delegation_id) = delegation_id.as_deref()
+                && !self.delegations.iter().any(|delegation| {
+                    delegation.id == delegation_id && delegation.state != DelegationState::Cancelled
+                })
+            {
+                // The parent agent was deleted (or the delegation cancelled)
+                // while the worktree and PTY launch were in flight. Drop the
+                // new session instead of resurrecting work under a deleted
+                // parent, and clean up the worktree off the UI thread.
+                if owns_worktree {
+                    let repo_path = repo_path.clone();
+                    let worktree_path = session.worktree_path.clone();
+                    let branch_name = session.branch_name.clone();
+                    thread::spawn(move || {
+                        if let Err(err) = git::remove_worktree(
+                            Path::new(&repo_path),
+                            Path::new(&worktree_path),
+                            &branch_name,
+                        ) {
+                            logger::warn(&format!(
+                                "failed to remove worktree for cancelled delegation \"{branch_name}\": {err:#}"
+                            ));
+                        }
+                    });
+                }
+                if let Some(request_id) = request_id {
+                    self.abandon_split_out(&request_id);
+                } else {
+                    self.split_out_in_flight = false;
+                    self.split_out_create_started = false;
+                    self.pending_split_out = None;
+                    self.pump_delegation_queue();
+                }
+                return;
+            }
             if let Err(err) = self.session_store.upsert_session(&session) {
                 logger::error(&format!(
                     "session store upsert failed for {}: {err}",

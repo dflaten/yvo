@@ -42,6 +42,13 @@ const UPSERT_SESSION_SQL: &str = r#"
 /// the order expected by `session_from_row` and `deleted_session_from_row`.
 const DELETED_SESSION_COLUMNS: &str = "id, project_id, provider, source_branch, branch_name, worktree_path, title, project_path, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at, role, launch_mode, deleted_at";
 
+const PURGE_EMPTY_GROUPS_SQL: &str = r#"
+    delete from agent_groups
+    where id not in (select group_id from agent_sessions where group_id is not null)
+      and id not in (select group_id from deleted_agent_sessions where group_id is not null)
+      and id not in (select group_id from agent_delegations where group_id is not null)
+"#;
+
 /// Canonical pull request data, independent of any worktree session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredPullRequest {
@@ -656,15 +663,7 @@ impl SessionStore {
 
     /// Remove groups that no longer have any active or archived sessions.
     pub fn purge_empty_groups(&self) -> Result<()> {
-        self.conn.execute(
-            r#"
-            delete from agent_groups
-            where id not in (select group_id from agent_sessions where group_id is not null)
-              and id not in (select group_id from deleted_agent_sessions where group_id is not null)
-              and id not in (select group_id from agent_delegations where group_id is not null)
-            "#,
-            [],
-        )?;
+        self.conn.execute(PURGE_EMPTY_GROUPS_SQL, [])?;
         Ok(())
     }
 
@@ -1058,57 +1057,90 @@ impl SessionStore {
     }
 
     pub fn archive_and_delete_session(&mut self, session: &AgentSession) -> Result<()> {
+        self.archive_and_delete_sessions(std::slice::from_ref(session))
+    }
+
+    /// Archive and remove a batch of sessions in one transaction. Delegations
+    /// attached to any removed session are removed as well so deleted agents
+    /// do not leave orphaned delegation rows behind.
+    pub fn archive_and_delete_sessions(&mut self, sessions: &[AgentSession]) -> Result<()> {
+        if sessions.is_empty() {
+            return Ok(());
+        }
         let transaction = self.conn.transaction()?;
-        let mut values = session_values(session);
-        values.push(Value::Text(Utc::now().to_rfc3339()));
-        transaction.execute(
-            r#"
-            insert into deleted_agent_sessions
-                (id, project_id, project_path, provider, source_branch, branch_name, worktree_path, title, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at, role, launch_mode, deleted_at)
-            values
-                (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
-            on conflict(id) do update set
-                project_id=excluded.project_id,
-                project_path=excluded.project_path,
-                provider=excluded.provider,
-                source_branch=excluded.source_branch,
-                branch_name=excluded.branch_name,
-                worktree_path=excluded.worktree_path,
-                title=excluded.title,
-                started_providers=excluded.started_providers,
-                provider_session_ids=excluded.provider_session_ids,
-                desired_running=excluded.desired_running,
-                auto_reopen_enabled=excluded.auto_reopen_enabled,
-                status=excluded.status,
-                group_id=excluded.group_id,
-                parent_session_id=excluded.parent_session_id,
-                role=excluded.role,
-                launch_mode=excluded.launch_mode,
-                created_at=excluded.created_at,
-                updated_at=excluded.updated_at,
-                deleted_at=excluded.deleted_at
-            "#,
-            params_from_iter(values),
-        )?;
-        transaction.execute(
-            "delete from agent_sessions where id = ?1",
-            params![session.id],
-        )?;
+        for session in sessions {
+            let mut values = session_values(session);
+            values.push(Value::Text(Utc::now().to_rfc3339()));
+            transaction.execute(
+                r#"
+                insert into deleted_agent_sessions
+                    (id, project_id, project_path, provider, source_branch, branch_name, worktree_path, title, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at, role, launch_mode, deleted_at)
+                values
+                    (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+                on conflict(id) do update set
+                    project_id=excluded.project_id,
+                    project_path=excluded.project_path,
+                    provider=excluded.provider,
+                    source_branch=excluded.source_branch,
+                    branch_name=excluded.branch_name,
+                    worktree_path=excluded.worktree_path,
+                    title=excluded.title,
+                    started_providers=excluded.started_providers,
+                    provider_session_ids=excluded.provider_session_ids,
+                    desired_running=excluded.desired_running,
+                    auto_reopen_enabled=excluded.auto_reopen_enabled,
+                    status=excluded.status,
+                    group_id=excluded.group_id,
+                    parent_session_id=excluded.parent_session_id,
+                    role=excluded.role,
+                    launch_mode=excluded.launch_mode,
+                    created_at=excluded.created_at,
+                    updated_at=excluded.updated_at,
+                    deleted_at=excluded.deleted_at
+                "#,
+                params_from_iter(values),
+            )?;
+            transaction.execute(
+                "delete from agent_sessions where id = ?1",
+                params![session.id],
+            )?;
+            transaction.execute(
+                "delete from agent_delegations where parent_session_id = ?1 or child_session_id = ?1",
+                params![session.id],
+            )?;
+        }
+        transaction.execute(PURGE_EMPTY_GROUPS_SQL, [])?;
         transaction.commit()?;
         Ok(())
     }
 
     pub fn permanently_delete_session(&mut self, id: &str) -> Result<()> {
+        self.permanently_delete_sessions(&[id.to_string()])
+    }
+
+    /// Permanently remove a batch of sessions, their archived records, PR
+    /// links, and attached delegations in one transaction.
+    pub fn permanently_delete_sessions(&mut self, ids: &[String]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
         let transaction = self.conn.transaction()?;
-        transaction.execute("delete from agent_sessions where id = ?1", params![id])?;
-        transaction.execute(
-            "delete from deleted_agent_sessions where id = ?1",
-            params![id],
-        )?;
-        transaction.execute(
-            "delete from worktree_pull_requests where session_id = ?1",
-            params![id],
-        )?;
+        for id in ids {
+            transaction.execute("delete from agent_sessions where id = ?1", params![id])?;
+            transaction.execute(
+                "delete from deleted_agent_sessions where id = ?1",
+                params![id],
+            )?;
+            transaction.execute(
+                "delete from worktree_pull_requests where session_id = ?1",
+                params![id],
+            )?;
+            transaction.execute(
+                "delete from agent_delegations where parent_session_id = ?1 or child_session_id = ?1",
+                params![id],
+            )?;
+        }
+        transaction.execute(PURGE_EMPTY_GROUPS_SQL, [])?;
         transaction.commit()?;
         self.prune_orphaned_pull_requests()?;
         Ok(())
