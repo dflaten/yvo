@@ -38,6 +38,10 @@ const UPSERT_SESSION_SQL: &str = r#"
         updated_at=excluded.updated_at
     "#;
 
+/// Column list shared by every query that reads an archived session row, in
+/// the order expected by `session_from_row` and `deleted_session_from_row`.
+const DELETED_SESSION_COLUMNS: &str = "id, project_id, provider, source_branch, branch_name, worktree_path, title, project_path, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at, role, launch_mode, deleted_at";
+
 /// Canonical pull request data, independent of any worktree session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredPullRequest {
@@ -1114,38 +1118,8 @@ impl SessionStore {
         &mut self,
         cutoff: DateTime<Utc>,
     ) -> Result<Vec<DeletedAgentSession>> {
-        let mut statement = self.conn.prepare(
-            r#"
-            select id, project_id, provider, source_branch, branch_name, worktree_path, title, project_path, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at, role, launch_mode, deleted_at
-            from deleted_agent_sessions where deleted_at <= ?1
-            "#,
-        )?;
-        let deleted = statement
-            .query_map(params![cutoff.to_rfc3339()], |row| {
-                Ok(DeletedAgentSession {
-                    session: session_from_row(row)?,
-                    deleted_at: parse_time(&row.get::<_, String>(19)?).unwrap_or_else(Utc::now),
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        drop(statement);
-        let transaction = self.conn.transaction()?;
-        transaction.execute(
-            r#"
-            delete from worktree_pull_requests
-            where session_id in (
-                select id from deleted_agent_sessions where deleted_at <= ?1
-            )
-            "#,
-            params![cutoff.to_rfc3339()],
-        )?;
-        transaction.execute(
-            "delete from deleted_agent_sessions where deleted_at <= ?1",
-            params![cutoff.to_rfc3339()],
-        )?;
-        transaction.commit()?;
-        self.prune_orphaned_pull_requests()?;
-        Ok(deleted)
+        let cutoff = cutoff.to_rfc3339();
+        self.purge_deleted_sessions_where("deleted_at <= ?1", &[&cutoff])
     }
 
     /// Purges archived sessions whose stored worktree path matches
@@ -1161,36 +1135,39 @@ impl SessionStore {
         project_id: &str,
         worktree_path: &str,
     ) -> Result<Vec<DeletedAgentSession>> {
-        let mut statement = self.conn.prepare(
-            r#"
-            select id, project_id, provider, source_branch, branch_name, worktree_path, title, project_path, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at, role, launch_mode, deleted_at
-            from deleted_agent_sessions
-            where project_id = ?1 and worktree_path = ?2
-            "#,
-        )?;
-        let deleted = statement
-            .query_map(params![project_id, worktree_path], |row| {
-                Ok(DeletedAgentSession {
-                    session: session_from_row(row)?,
-                    deleted_at: parse_time(&row.get::<_, String>(19)?).unwrap_or_else(Utc::now),
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        drop(statement);
+        self.purge_deleted_sessions_where(
+            "project_id = ?1 and worktree_path = ?2",
+            &[&project_id, &worktree_path],
+        )
+    }
+
+    /// Deletes every archived session matching `filter` together with its PR
+    /// links, then prunes pull requests that no longer have any references.
+    /// `filter` and `filter_params` must agree on placeholder numbering.
+    fn purge_deleted_sessions_where(
+        &mut self,
+        filter: &str,
+        filter_params: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<DeletedAgentSession>> {
+        let select_sql =
+            format!("select {DELETED_SESSION_COLUMNS} from deleted_agent_sessions where {filter}");
+        let deleted = {
+            let mut statement = self.conn.prepare(&select_sql)?;
+            statement
+                .query_map(filter_params, deleted_session_from_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
         let transaction = self.conn.transaction()?;
         transaction.execute(
-            r#"
-            delete from worktree_pull_requests
-            where session_id in (
-                select id from deleted_agent_sessions
-                where project_id = ?1 and worktree_path = ?2
-            )
-            "#,
-            params![project_id, worktree_path],
+            &format!(
+                "delete from worktree_pull_requests where session_id in \
+                 (select id from deleted_agent_sessions where {filter})"
+            ),
+            filter_params,
         )?;
         transaction.execute(
-            "delete from deleted_agent_sessions where project_id = ?1 and worktree_path = ?2",
-            params![project_id, worktree_path],
+            &format!("delete from deleted_agent_sessions where {filter}"),
+            filter_params,
         )?;
         transaction.commit()?;
         self.prune_orphaned_pull_requests()?;
@@ -1198,19 +1175,11 @@ impl SessionStore {
     }
 
     pub fn load_deleted_sessions(&self) -> Result<Vec<DeletedAgentSession>> {
-        let mut statement = self.conn.prepare(
-            r#"
-            select id, project_id, provider, source_branch, branch_name, worktree_path, title, project_path, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at, role, launch_mode, deleted_at
-            from deleted_agent_sessions
-            order by deleted_at desc
-            "#,
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok(DeletedAgentSession {
-                session: session_from_row(row)?,
-                deleted_at: parse_time(&row.get::<_, String>(19)?).unwrap_or_else(Utc::now),
-            })
-        })?;
+        let select_sql = format!(
+            "select {DELETED_SESSION_COLUMNS} from deleted_agent_sessions order by deleted_at desc"
+        );
+        let mut statement = self.conn.prepare(&select_sql)?;
+        let rows = statement.query_map([], deleted_session_from_row)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Into::into)
     }
@@ -1327,6 +1296,13 @@ fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentSession> {
     })
 }
 
+fn deleted_session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeletedAgentSession> {
+    Ok(DeletedAgentSession {
+        session: session_from_row(row)?,
+        deleted_at: parse_time(&row.get::<_, String>(19)?).unwrap_or_else(Utc::now),
+    })
+}
+
 fn upsert_session_in(
     transaction: &rusqlite::Transaction<'_>,
     session: &AgentSession,
@@ -1376,17 +1352,9 @@ fn load_deleted_session_in(
 ) -> Result<Option<DeletedAgentSession>> {
     transaction
         .query_row(
-            r#"
-            select id, project_id, provider, source_branch, branch_name, worktree_path, title, project_path, started_providers, provider_session_ids, desired_running, auto_reopen_enabled, status, group_id, parent_session_id, created_at, updated_at, role, launch_mode, deleted_at
-            from deleted_agent_sessions where id = ?1
-            "#,
+            &format!("select {DELETED_SESSION_COLUMNS} from deleted_agent_sessions where id = ?1"),
             params![id],
-            |row| {
-                Ok(DeletedAgentSession {
-                    session: session_from_row(row)?,
-                    deleted_at: parse_time(&row.get::<_, String>(19)?).unwrap_or_else(Utc::now),
-                })
-            },
+            deleted_session_from_row,
         )
         .optional()
         .map_err(Into::into)
