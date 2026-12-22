@@ -7723,12 +7723,11 @@ impl App {
                     ]))
                     .render(submit_area, frame.buffer_mut());
 
-                    let focus_marker = if edit_state.focus_on_launch {
-                        "[x]"
-                    } else {
-                        "[ ]"
-                    };
-                    let focus_style = if edit_state.focus_on_launch {
+                    let focus_on_launch = edit_state
+                        .focus_on_launch
+                        .unwrap_or(self.config.ui.macro_focus_on_launch);
+                    let focus_marker = if focus_on_launch { "[x]" } else { "[ ]" };
+                    let focus_style = if focus_on_launch {
                         Style::default().fg(self.theme.status_busy_fg)
                     } else {
                         Style::default().fg(self.theme.hint_desc_fg)

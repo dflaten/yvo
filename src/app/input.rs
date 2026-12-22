@@ -1992,9 +1992,14 @@ impl App {
         };
         let focus = self.macro_focus_on_launch(entry);
         let payload = macro_payload_bytes(&entry.text, entry.submit);
+        let suggested_name = if entry.ask_name {
+            starting_workspace_dir_name(macro_name)
+        } else {
+            macro_name.to_string()
+        };
         let request = CreateAgentRequest::Starting {
             project,
-            custom_name: Some(macro_name.to_string()),
+            custom_name: Some(suggested_name),
             focus_on_ready: focus,
         };
         let pending = PendingStartingMacro {
@@ -4674,6 +4679,21 @@ impl App {
                     self.focus_next_name_new_agent_control(!is_reverse_tab(key));
                 }
                 Some(Action::Confirm) => {
+                    if self.create_agent_in_flight {
+                        let macro_name = match &self.prompt {
+                            PromptState::NameNewAgent {
+                                pending_macro: Some(pending),
+                                ..
+                            } => Some(pending.macro_name.clone()),
+                            _ => None,
+                        };
+                        if let Some(macro_name) = macro_name {
+                            self.set_error(format!(
+                                "Could not run macro \"{macro_name}\": an agent is already being created or forked. Wait for it to finish."
+                            ));
+                            return Ok(false);
+                        }
+                    }
                     // Extract the name from the input before taking ownership.
                     let name = if let PromptState::NameNewAgent { input, .. } = &self.prompt {
                         input.text.trim().to_string()
@@ -4930,6 +4950,7 @@ impl App {
             return self.handle_confirm_delete_macro_key(key);
         }
 
+        let global_focus_on_launch = self.config.ui.macro_focus_on_launch;
         let PromptState::EditMacros {
             entries,
             selected,
@@ -4948,7 +4969,8 @@ impl App {
                         return Ok(false);
                     }
                     KeyCode::Char('f') => {
-                        edit_state.focus_on_launch = !edit_state.focus_on_launch;
+                        let current = edit_state.focus_on_launch.unwrap_or(global_focus_on_launch);
+                        edit_state.focus_on_launch = Some(!current);
                         return Ok(false);
                     }
                     KeyCode::Char('a') => {
@@ -5012,7 +5034,7 @@ impl App {
                         let text = edit_state.text_input.text.clone();
                         let surface = edit_state.surface;
                         let submit = edit_state.submit;
-                        let focus_on_launch = Some(edit_state.focus_on_launch);
+                        let focus_on_launch = edit_state.focus_on_launch;
                         let ask_name = surface == MacroSurface::Starting && edit_state.ask_name;
                         let old_id = edit_state.id.clone();
 
@@ -5129,9 +5151,7 @@ impl App {
                     let text = entry.text.clone();
                     let surface = entry.surface;
                     let submit = entry.submit;
-                    let focus_on_launch = entry
-                        .focus_on_launch
-                        .unwrap_or(self.config.ui.macro_focus_on_launch);
+                    let focus_on_launch = entry.focus_on_launch;
                     let ask_name = entry.ask_name;
                     *editing = Some(MacroEditState {
                         id: Some(name.clone()),
@@ -5148,7 +5168,6 @@ impl App {
             }
             KeyCode::Char('n') => {
                 // New macro
-                let focus_on_launch = self.config.ui.macro_focus_on_launch;
                 *editing = Some(MacroEditState {
                     id: None,
                     name_input: TextInput::new(),
@@ -5156,7 +5175,7 @@ impl App {
                     text_input: TextInput::new().with_multiline(8),
                     surface: MacroSurface::default(),
                     submit: false,
-                    focus_on_launch,
+                    focus_on_launch: None,
                     ask_name: false,
                     stage: MacroEditStage::Name,
                 });
@@ -18339,6 +18358,78 @@ cyan = "#00ffff"
     }
 
     #[test]
+    fn starting_macro_ask_name_sanitizes_prefilled_macro_name() {
+        let mut app = test_app(default_bindings());
+        app.projects[0].id = STARTING_PROJECT_ID.to_string();
+        app.projects[0].name = crate::model::STARTING_PROJECT_NAME.to_string();
+        app.projects[0].path = app.paths.starting_root().to_string_lossy().to_string();
+        app.config.macros.entries.insert(
+            "Plan mission".to_string(),
+            crate::config::MacroEntry {
+                text: "run the planning skill".to_string(),
+                description: String::new(),
+                surface: crate::config::MacroSurface::Starting,
+                submit: true,
+                focus_on_launch: None,
+                ask_name: true,
+            },
+        );
+
+        app.open_macro_bar().expect("open macro bar");
+        app.handle_macro_bar_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("run macro");
+
+        match &app.prompt {
+            PromptState::NameNewAgent { input, .. } => {
+                assert_eq!(input.text, "Plan-mission");
+                assert!(git::is_valid_agent_name(&input.text));
+            }
+            other => panic!("expected name prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn starting_macro_ask_name_keeps_prompt_when_creation_is_in_flight() {
+        let mut app = test_app(default_bindings());
+        app.projects[0].id = STARTING_PROJECT_ID.to_string();
+        app.projects[0].name = crate::model::STARTING_PROJECT_NAME.to_string();
+        app.projects[0].path = app.paths.starting_root().to_string_lossy().to_string();
+        app.config.macros.entries.insert(
+            "Plan".to_string(),
+            crate::config::MacroEntry {
+                text: "run the planning skill".to_string(),
+                description: String::new(),
+                surface: crate::config::MacroSurface::Starting,
+                submit: true,
+                focus_on_launch: None,
+                ask_name: true,
+            },
+        );
+
+        app.open_macro_bar().expect("open macro bar");
+        app.handle_macro_bar_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("run macro");
+        app.create_agent_in_flight = true;
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("confirm name while busy");
+
+        assert!(matches!(
+            app.prompt,
+            PromptState::NameNewAgent {
+                pending_macro: Some(_),
+                ..
+            }
+        ));
+        assert!(app.pending_starting_macro.is_none());
+        assert!(app.create_agent_in_flight);
+        assert!(
+            app.status.message().contains("already being created"),
+            "status should explain the conflict; got: {}",
+            app.status.message()
+        );
+    }
+
+    #[test]
     fn starting_macro_ask_name_confirm_dispatches_with_the_chosen_name() {
         let mut app = test_app(default_bindings());
         app.projects[0].id = STARTING_PROJECT_ID.to_string();
@@ -18746,11 +18837,66 @@ cyan = "#00ffff"
                 ..
             } => {
                 assert_eq!(state.surface, crate::config::MacroSurface::Starting);
-                assert!(state.focus_on_launch);
+                assert_eq!(state.focus_on_launch, Some(true));
                 assert!(state.ask_name);
             }
             other => panic!("expected macro editor, got {other:?}"),
         }
+        type_text(&mut app, "Plan");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("next stage");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("next stage");
+        type_text(&mut app, "run the planning skill");
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .expect("save macro");
+
+        let entry = &app.config.macros.entries["Plan"];
+        assert_eq!(entry.surface, crate::config::MacroSurface::Starting);
+        assert_eq!(entry.focus_on_launch, Some(true));
+        assert!(entry.ask_name);
+        match &app.prompt {
+            PromptState::EditMacros { entries, .. } => {
+                let saved = entries
+                    .iter()
+                    .find(|entry| entry.name == "Plan")
+                    .expect("saved snapshot");
+                assert_eq!(saved.focus_on_launch, Some(true));
+                assert!(saved.ask_name);
+            }
+            other => panic!("expected macro editor after save, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn macro_editor_save_preserves_inherited_focus_setting() {
+        let mut app = test_app(default_bindings());
+        app.config.ui.macro_focus_on_launch = true;
+        app.config.macros.entries.insert(
+            "Plan".to_string(),
+            crate::config::MacroEntry {
+                text: "run".to_string(),
+                description: String::new(),
+                surface: crate::config::MacroSurface::Starting,
+                submit: true,
+                focus_on_launch: None,
+                ask_name: false,
+            },
+        );
+        app.open_edit_macros();
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("edit macro");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("next stage");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("next stage");
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .expect("save macro");
+
+        assert_eq!(
+            app.config.macros.entries["Plan"].focus_on_launch, None,
+            "editing without toggling focus should keep inheriting the global setting"
+        );
     }
 
     #[test]

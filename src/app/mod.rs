@@ -1300,7 +1300,7 @@ pub(crate) struct MacroEditState {
     pub(crate) text_input: TextInput,
     pub(crate) surface: MacroSurface,
     pub(crate) submit: bool,
-    pub(crate) focus_on_launch: bool,
+    pub(crate) focus_on_launch: Option<bool>,
     pub(crate) ask_name: bool,
     pub(crate) stage: MacroEditStage,
 }
