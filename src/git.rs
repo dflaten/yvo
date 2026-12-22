@@ -1135,19 +1135,30 @@ pub fn head_commit_time(repo_path: &Path) -> Result<chrono::DateTime<chrono::Utc
 /// `destination` are removed. Git administration files are preserved so a
 /// worktree's `.git` link is never replaced.
 pub fn mirror_worktree_contents(source: &Path, destination: &Path) -> Result<()> {
-    sync_worktree_contents(source, destination, true)
+    sync_worktree_contents(source, destination, true, &[])
 }
 
-/// Copy every visible entry from `source` into `destination`, overwriting
-/// files that already exist, while leaving entries that only exist in
-/// `destination` untouched. Git administration files are skipped. This is the
-/// "merge this work into an existing checkout" counterpart to
-/// [`mirror_worktree_contents`].
-pub fn copy_worktree_contents_into(source: &Path, destination: &Path) -> Result<()> {
-    sync_worktree_contents(source, destination, false)
+/// Copy visible entries from `source` into `destination`, overwriting files
+/// that already exist, while leaving entries that only exist in `destination`
+/// untouched. Git administration files are skipped. This is the "merge this
+/// work into an existing checkout" counterpart to [`mirror_worktree_contents`].
+/// Root-level `source` entries named in `excluded_root_entries` are skipped, so
+/// destination files under those names are preserved; nested entries with the
+/// same name are copied normally.
+pub fn copy_worktree_contents_into_excluding(
+    source: &Path,
+    destination: &Path,
+    excluded_root_entries: &[&str],
+) -> Result<()> {
+    sync_worktree_contents(source, destination, false, excluded_root_entries)
 }
 
-fn sync_worktree_contents(source: &Path, destination: &Path, prune: bool) -> Result<()> {
+fn sync_worktree_contents(
+    source: &Path,
+    destination: &Path,
+    prune: bool,
+    excluded_root_entries: &[&str],
+) -> Result<()> {
     let source = source
         .canonicalize()
         .with_context(|| format!("failed to resolve {}", source.display()))?;
@@ -1159,7 +1170,7 @@ fn sync_worktree_contents(source: &Path, destination: &Path, prune: bool) -> Res
             "source and destination worktrees must be different"
         ));
     }
-    sync_directory_contents(&source, &destination, prune)
+    sync_directory_contents(&source, &destination, prune, excluded_root_entries)
 }
 
 pub struct RemoveResult {
@@ -1904,12 +1915,21 @@ fn github_host(host: &str, ssh_transport: bool) -> Option<String> {
     None
 }
 
-fn sync_directory_contents(source: &Path, destination: &Path, prune: bool) -> Result<()> {
+fn sync_directory_contents(
+    source: &Path,
+    destination: &Path,
+    prune: bool,
+    excluded_root_entries: &[&str],
+) -> Result<()> {
     let mut source_entries = Vec::new();
     for entry in fs::read_dir(source)? {
         let entry = entry?;
         let name = entry.file_name();
-        if is_git_admin_entry(&name) {
+        if is_git_admin_entry(&name)
+            || excluded_root_entries
+                .iter()
+                .any(|excluded| name == std::ffi::OsStr::new(excluded))
+        {
             continue;
         }
         source_entries.push(name);
@@ -1920,7 +1940,11 @@ fn sync_directory_contents(source: &Path, destination: &Path, prune: bool) -> Re
         for entry in fs::read_dir(destination)? {
             let entry = entry?;
             let name = entry.file_name();
-            if is_git_admin_entry(&name) {
+            if is_git_admin_entry(&name)
+                || excluded_root_entries
+                    .iter()
+                    .any(|excluded| name == std::ffi::OsStr::new(excluded))
+            {
                 continue;
             }
             if !source_entries.iter().any(|candidate| candidate == &name) {
@@ -1966,7 +1990,7 @@ fn sync_entry(source: &Path, destination: &Path, prune: bool) -> Result<()> {
             }
             Err(err) => return Err(err.into()),
         }
-        sync_directory_contents(source, destination, prune)?;
+        sync_directory_contents(source, destination, prune, &[])?;
         return Ok(());
     }
 
@@ -2464,7 +2488,7 @@ mod tests {
         .unwrap();
 
         let destination_git_before = fs::read_to_string(destination.join(".git")).unwrap();
-        copy_worktree_contents_into(&source, &destination).unwrap();
+        copy_worktree_contents_into_excluding(&source, &destination, &[]).unwrap();
 
         assert_eq!(
             fs::read_to_string(destination.join("shared.txt")).unwrap(),
@@ -2489,6 +2513,40 @@ mod tests {
             fs::read_to_string(destination.join(".git")).unwrap(),
             destination_git_before,
             "the destination worktree's git admin state is preserved"
+        );
+    }
+
+    #[test]
+    fn copy_worktree_contents_into_excluding_skips_only_root_entries() {
+        let repo = init_test_repo();
+        let source = add_worktree(repo.path(), "exclude-source");
+        let destination = add_worktree(repo.path(), "exclude-destination");
+
+        fs::write(source.join("AGENTS.md"), "starting instructions\n").unwrap();
+        fs::create_dir_all(source.join("nested")).unwrap();
+        fs::write(
+            source.join("nested").join("AGENTS.md"),
+            "nested instructions\n",
+        )
+        .unwrap();
+        fs::write(source.join("note.txt"), "from source\n").unwrap();
+        fs::write(destination.join("AGENTS.md"), "project instructions\n").unwrap();
+
+        copy_worktree_contents_into_excluding(&source, &destination, &["AGENTS.md"]).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(destination.join("AGENTS.md")).unwrap(),
+            "project instructions\n",
+            "the root excluded entry must not overwrite the destination"
+        );
+        assert_eq!(
+            fs::read_to_string(destination.join("nested").join("AGENTS.md")).unwrap(),
+            "nested instructions\n",
+            "nested entries with the same name are still copied"
+        );
+        assert_eq!(
+            fs::read_to_string(destination.join("note.txt")).unwrap(),
+            "from source\n"
         );
     }
 

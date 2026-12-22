@@ -109,9 +109,10 @@ setting also wins over yvo's build profile, so leave it unset or set it to
 `build` when delegated workers need to edit. Yvo also leaves OpenCode's
 `--prompt` flag unused: OpenCode can create a `--prompt` session on its built-in
 `build` agent before your configured agents finish loading, so yvo launches
-OpenCode bare and types the handoff prompt after the TUI starts. That keeps
-custom agents and `default_agent` in effect for Starting Point and delegated
-sessions.
+OpenCode bare and, when a handoff prompt is needed, types it after the TUI
+starts. That keeps custom agents and `default_agent` in effect for Starting
+Point and delegated sessions. Starting Point agents get their contract from a
+generated `AGENTS.md` instead of a startup prompt.
 
 Use `--mode build` on `yvo agent delegate` to select it explicitly, or
 `--mode none` to launch with plain provider args. An agent created with the
