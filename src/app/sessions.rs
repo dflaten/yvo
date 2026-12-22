@@ -843,6 +843,29 @@ impl App {
         request: CreateAgentRequest,
         role: crate::model::AgentRole,
     ) -> Result<()> {
+        self.open_name_new_agent_prompt_with_role_and_pending_macro(request, role, None)
+    }
+
+    /// Open the Starting Point name prompt for a macro configured with
+    /// `ask_name`. The macro only starts after the user confirms the name.
+    pub(crate) fn open_name_new_agent_prompt_for_starting_macro(
+        &mut self,
+        request: CreateAgentRequest,
+        pending_macro: PendingStartingMacro,
+    ) -> Result<()> {
+        self.open_name_new_agent_prompt_with_role_and_pending_macro(
+            request,
+            crate::model::AgentRole::Orchestrator,
+            Some(pending_macro),
+        )
+    }
+
+    fn open_name_new_agent_prompt_with_role_and_pending_macro(
+        &mut self,
+        request: CreateAgentRequest,
+        role: crate::model::AgentRole,
+        pending_macro: Option<PendingStartingMacro>,
+    ) -> Result<()> {
         let initial_name = match &request {
             CreateAgentRequest::NewProject { custom_name, .. }
             | CreateAgentRequest::Starting { custom_name, .. }
@@ -881,6 +904,7 @@ impl App {
             randomize_name,
             randomized_name,
             focus: NameNewAgentFocus::Input,
+            pending_macro,
         };
         Ok(())
     }

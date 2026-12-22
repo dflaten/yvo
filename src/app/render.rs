@@ -7653,6 +7653,8 @@ impl App {
                         _,
                         surface_area,
                         submit_area,
+                        focus_area,
+                        ask_area,
                         _,
                         hint_area,
                     ] = Layout::default()
@@ -7663,8 +7665,10 @@ impl App {
                             Constraint::Length(1),
                             Constraint::Length(1),
                             Constraint::Length(1),
-                            Constraint::Min(1),
                             Constraint::Length(1),
+                            Constraint::Length(1),
+                            Constraint::Min(1),
+                            Constraint::Length(2),
                         ])
                         .areas(inner);
 
@@ -7719,13 +7723,67 @@ impl App {
                     ]))
                     .render(submit_area, frame.buffer_mut());
 
-                    let hints = self.edit_macro_hints(&[
+                    let focus_marker = if edit_state.focus_on_launch {
+                        "[x]"
+                    } else {
+                        "[ ]"
+                    };
+                    let focus_style = if edit_state.focus_on_launch {
+                        Style::default().fg(self.theme.status_busy_fg)
+                    } else {
+                        Style::default().fg(self.theme.hint_desc_fg)
+                    };
+                    Paragraph::new(Line::from(vec![
+                        Span::styled(
+                            " Focus on launch: ",
+                            Style::default().fg(self.theme.input_label_fg),
+                        ),
+                        Span::styled(focus_marker, focus_style),
+                        Span::styled(
+                            "  Overrides global macro_focus_on_launch",
+                            Style::default().fg(self.theme.hint_dim_desc_fg),
+                        ),
+                    ]))
+                    .render(focus_area, frame.buffer_mut());
+
+                    let ask_enabled = edit_state.surface == MacroSurface::Starting;
+                    let ask_marker = if ask_enabled && edit_state.ask_name {
+                        "[x]"
+                    } else {
+                        "[ ]"
+                    };
+                    let ask_style = if ask_enabled && edit_state.ask_name {
+                        Style::default().fg(self.theme.status_busy_fg)
+                    } else {
+                        Style::default().fg(self.theme.hint_desc_fg)
+                    };
+                    let ask_label_style = if ask_enabled {
+                        Style::default().fg(self.theme.input_label_fg)
+                    } else {
+                        Style::default().fg(self.theme.hint_dim_desc_fg)
+                    };
+                    Paragraph::new(Line::from(vec![
+                        Span::styled(" Ask for agent name: ", ask_label_style),
+                        Span::styled(ask_marker, ask_style),
+                        Span::styled(
+                            "  Starting Point target only",
+                            Style::default().fg(self.theme.hint_dim_desc_fg),
+                        ),
+                    ]))
+                    .render(ask_area, frame.buffer_mut());
+
+                    let hints_line_1 = self.edit_macro_hints(&[
                         ("Enter", "next"),
                         ("Tab/Shift-Tab", "target"),
-                        ("Ctrl-R", "auto-Enter"),
                         ("Esc", "cancel"),
                     ]);
-                    Paragraph::new(Line::from(hints)).render(hint_area, frame.buffer_mut());
+                    let hints_line_2 = self.edit_macro_hints(&[
+                        ("Ctrl-R", "auto-Enter"),
+                        ("Ctrl-F", "focus"),
+                        ("Ctrl-A", "ask name"),
+                    ]);
+                    Paragraph::new(vec![Line::from(hints_line_1), Line::from(hints_line_2)])
+                        .render(hint_area, frame.buffer_mut());
                 }
                 MacroEditStage::Description => {
                     let [

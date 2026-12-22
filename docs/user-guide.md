@@ -129,14 +129,16 @@ Tired of typing the same prompt over and over? Turn it into a macro. Macros are 
 "Review" = { text = "review this code for bugs and security issues", description = "Hunt for bugs in the current diff", surface = "agent", submit = true }
 "Build" = { text = "cargo build --release 2>&1", description = "Compile the release binary", surface = "terminal" }
 "Ship it" = { text = "run all tests, fix failures, then commit", description = "Test, fix, and commit", surface = "both", submit = true }
-"Plan mission" = { text = "run the planning skill", description = "Start a Starting Point agent with the planning skill", surface = "starting", submit = true }
+"Plan mission" = { text = "run the planning skill", description = "Start a Starting Point agent with the planning skill", surface = "starting", submit = true, focus_on_launch = false, ask_name = true }
 ```
 
 `description` is an optional one-line summary shown beside the macro name in the macro bar and editor. It makes a long list scannable; macros without one fall back to a preview of their text.
 
 `surface = "agent"` always sends to the agent, `surface = "terminal"` always sends to a companion terminal, `surface = "both"` sends to whichever pane is active when the macro runs, and `surface = "starting"` creates a new Starting Point agent named after the macro and sends the macro text to it. Set `submit = true` to press Enter after sending so the prompt or command runs immediately; leave it out to inspect or edit the text before submitting.
 
-If you would rather jump to the agent or terminal pane that a macro runs in, set `macro_focus_on_launch = true` under `[ui]`.
+For `surface = "starting"`, set `ask_name = true` to open the Starting Point name prompt when the macro runs instead of naming the new agent after the macro. The macro only starts after you confirm the name.
+
+Set `focus_on_launch = true` or `false` on an individual macro to override the global `[ui] macro_focus_on_launch` setting. For example, a Starting Point macro can stay in the background even when your global macro setting jumps to the target. In the macro editor, use Ctrl-F to toggle focus and Ctrl-A to toggle the name prompt.
 
 ## Git Integration
 
