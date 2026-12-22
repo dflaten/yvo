@@ -951,6 +951,10 @@ pub(crate) enum PromptState {
         randomize_name: bool,
         randomized_name: Option<String>,
         focus: NameNewAgentFocus,
+        /// Set when a Starting Point macro opened this prompt to ask for the
+        /// new agent's name. Moved into `App::pending_starting_macro` only
+        /// after the user confirms, so cancelling the prompt drops the macro.
+        pending_macro: Option<PendingStartingMacro>,
     },
     PickEditor {
         session_label: String,
@@ -1296,6 +1300,8 @@ pub(crate) struct MacroEditState {
     pub(crate) text_input: TextInput,
     pub(crate) surface: MacroSurface,
     pub(crate) submit: bool,
+    pub(crate) focus_on_launch: Option<bool>,
+    pub(crate) ask_name: bool,
     pub(crate) stage: MacroEditStage,
 }
 
@@ -1306,6 +1312,8 @@ pub(crate) struct MacroEditorEntry {
     pub(crate) text: String,
     pub(crate) surface: MacroSurface,
     pub(crate) submit: bool,
+    pub(crate) focus_on_launch: Option<bool>,
+    pub(crate) ask_name: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -3585,6 +3593,8 @@ impl App {
                 text: v.text.clone(),
                 surface: v.surface,
                 submit: v.submit,
+                focus_on_launch: v.focus_on_launch,
+                ask_name: v.ask_name,
             })
             .collect();
         // Preserve declaration order from config file (IndexMap iteration order).

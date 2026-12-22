@@ -110,6 +110,14 @@ pub struct MacroEntry {
     /// terminal runs it immediately.
     #[serde(default)]
     pub submit: bool,
+    /// Override `[ui] macro_focus_on_launch` for this macro. `None` inherits
+    /// the global setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_on_launch: Option<bool>,
+    /// When true, a Starting Point macro asks for the new agent's name before
+    /// creating it instead of naming the agent after the macro.
+    #[serde(default)]
+    pub ask_name: bool,
 }
 
 /// Text macros: a map from name to entry.
@@ -2491,6 +2499,15 @@ fn patch_macros(doc: &mut DocumentMut, macros: &MacrosConfig) {
         if entry.submit {
             inline.insert("submit", Value::Boolean(Formatted::new(true)));
         }
+        if let Some(focus_on_launch) = entry.focus_on_launch {
+            inline.insert(
+                "focus_on_launch",
+                Value::Boolean(Formatted::new(focus_on_launch)),
+            );
+        }
+        if entry.ask_name {
+            inline.insert("ask_name", Value::Boolean(Formatted::new(true)));
+        }
         table[name] = toml_edit::value(Value::InlineTable(inline));
     }
 }
@@ -2629,6 +2646,11 @@ fn render_macros_config(
          #                        macro and send the text to it.\n\
          # submit = true        — press Enter after sending so the text runs immediately.\n\
          #                        Omit or set false to leave the text unsubmitted.\n\
+         # focus_on_launch = true — override [ui] macro_focus_on_launch for this\n\
+         #                        macro. Omit to use the global setting.\n\
+         # ask_name = true      — for surface = \"starting\", ask for the new agent's\n\
+         #                        name before creating it instead of naming it after\n\
+         #                        the macro.\n\
          # Newlines in text values are translated to Alt+Enter (ESC + CR) so\n\
          # multi-line macros are entered as a single prompt.",
     );
@@ -2657,14 +2679,26 @@ fn render_macros_config(
                 MacroSurface::Starting => "starting",
             };
             let submit = if entry.submit { ", submit = true" } else { "" };
+            let focus_on_launch = match entry.focus_on_launch {
+                Some(true) => ", focus_on_launch = true",
+                Some(false) => ", focus_on_launch = false",
+                None => "",
+            };
+            let ask_name = if entry.ask_name {
+                ", ask_name = true"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 out,
-                "\"{}\" = {{ text = \"{}\"{}, surface = \"{}\"{} }}",
+                "\"{}\" = {{ text = \"{}\"{}, surface = \"{}\"{}{}{} }}",
                 escape_toml_string(name),
                 text,
                 description,
                 surface,
-                submit
+                submit,
+                focus_on_launch,
+                ask_name
             );
         }
     }
@@ -5439,6 +5473,8 @@ strategy = "none"
                 description: String::new(),
                 surface: MacroSurface::Agent,
                 submit: false,
+                focus_on_launch: None,
+                ask_name: false,
             },
         );
         config.entries.insert(
@@ -5448,6 +5484,8 @@ strategy = "none"
                 description: String::new(),
                 surface: MacroSurface::Agent,
                 submit: false,
+                focus_on_launch: None,
+                ask_name: false,
             },
         );
         config.entries.insert(
@@ -5457,6 +5495,8 @@ strategy = "none"
                 description: String::new(),
                 surface: MacroSurface::Agent,
                 submit: false,
+                focus_on_launch: None,
+                ask_name: false,
             },
         );
         let names: Vec<&str> = config.entries.keys().map(|s| s.as_str()).collect();
@@ -5529,6 +5569,38 @@ strategy = "none"
     }
 
     #[test]
+    fn macros_config_entry_defaults_focus_and_ask_name() {
+        let toml_str = r#"
+"Plan" = { text = "run the planning skill", surface = "starting" }
+"#;
+        let config: MacrosConfig = toml::from_str(toml_str).unwrap();
+        assert_eq!(config.entries["Plan"].focus_on_launch, None);
+        assert!(!config.entries["Plan"].ask_name);
+    }
+
+    #[test]
+    fn macros_config_entry_parses_focus_and_ask_name() {
+        let toml_str = r#"
+"Plan" = { text = "run the planning skill", surface = "starting", focus_on_launch = false, ask_name = true }
+"#;
+        let config: MacrosConfig = toml::from_str(toml_str).unwrap();
+        assert_eq!(config.entries["Plan"].focus_on_launch, Some(false));
+        assert!(config.entries["Plan"].ask_name);
+    }
+
+    #[test]
+    fn macros_config_entry_focus_and_ask_name_survive_round_trip() {
+        let toml_str = r#"
+"Plan" = { text = "run the planning skill", surface = "starting", focus_on_launch = true, ask_name = true }
+"#;
+        let config: MacrosConfig = toml::from_str(toml_str).unwrap();
+        let serialized = toml::to_string(&config).unwrap();
+        let round_tripped: MacrosConfig = toml::from_str(&serialized).unwrap();
+        assert_eq!(round_tripped.entries["Plan"].focus_on_launch, Some(true));
+        assert!(round_tripped.entries["Plan"].ask_name);
+    }
+
+    #[test]
     fn macros_config_entry_submit_survives_serialize_round_trip() {
         let toml_str = r#"
 "Review" = { text = "review this code", surface = "agent", submit = true }
@@ -5559,6 +5631,8 @@ strategy = "none"
                 description: "Greet the agent".to_string(),
                 surface: MacroSurface::Agent,
                 submit: false,
+                focus_on_launch: None,
+                ask_name: false,
             },
         );
         config.macros.entries.insert(
@@ -5568,6 +5642,8 @@ strategy = "none"
                 description: String::new(),
                 surface: MacroSurface::Terminal,
                 submit: true,
+                focus_on_launch: None,
+                ask_name: false,
             },
         );
         let rendered = render_config_default(&config);
@@ -5586,6 +5662,8 @@ strategy = "none"
                 description: String::new(),
                 surface: MacroSurface::Starting,
                 submit: true,
+                focus_on_launch: None,
+                ask_name: false,
             },
         );
         let rendered = render_config_default(&config);
@@ -5604,6 +5682,8 @@ strategy = "none"
                 description: "Check the diff".to_string(),
                 surface: MacroSurface::Agent,
                 submit: false,
+                focus_on_launch: None,
+                ask_name: false,
             },
         );
         let mut doc: DocumentMut = "[macros]\n".parse().expect("doc");
@@ -5623,6 +5703,44 @@ strategy = "none"
     }
 
     #[test]
+    fn patch_macros_writes_and_removes_focus_and_ask_name() {
+        let mut config = Config::default();
+        config.macros.entries.insert(
+            "Plan".to_string(),
+            MacroEntry {
+                text: "plan".to_string(),
+                description: String::new(),
+                surface: MacroSurface::Starting,
+                submit: true,
+                focus_on_launch: Some(true),
+                ask_name: true,
+            },
+        );
+        let mut doc: DocumentMut = "[macros]\n".parse().expect("doc");
+        patch_macros(&mut doc, &config.macros);
+        let rendered = doc.to_string();
+        assert!(rendered.contains(
+            "Plan = { text = \"plan\", surface = \"starting\", submit = true, focus_on_launch = true, ask_name = true }"
+        ));
+
+        config.macros.entries["Plan"].focus_on_launch = None;
+        config.macros.entries["Plan"].ask_name = false;
+        patch_macros(&mut doc, &config.macros);
+        let rendered = doc.to_string();
+        assert_eq!(
+            rendered,
+            "[macros]\nPlan = { text = \"plan\", surface = \"starting\", submit = true }\n"
+        );
+    }
+
+    #[test]
+    fn render_macros_config_documents_focus_and_ask_name() {
+        let rendered = render_config_default(&Config::default());
+        assert!(rendered.contains("focus_on_launch = true"));
+        assert!(rendered.contains("ask_name = true"));
+    }
+
+    #[test]
     fn patch_macros_writes_and_removes_submit() {
         let mut config = Config::default();
         config.macros.entries.insert(
@@ -5632,6 +5750,8 @@ strategy = "none"
                 description: String::new(),
                 surface: MacroSurface::Agent,
                 submit: true,
+                focus_on_launch: None,
+                ask_name: false,
             },
         );
         let mut doc: DocumentMut = "[macros]\n".parse().expect("doc");
@@ -5672,6 +5792,8 @@ strategy = "none"
                 description: String::new(),
                 surface: MacroSurface::Both,
                 submit: false,
+                focus_on_launch: None,
+                ask_name: false,
             },
         );
         let rendered = render_config_default(&config);
