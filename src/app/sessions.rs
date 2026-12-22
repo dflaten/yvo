@@ -262,6 +262,7 @@ impl App {
             return self.open_name_new_agent_prompt(CreateAgentRequest::Starting {
                 project,
                 custom_name: None,
+                focus_on_ready: true,
             });
         }
 
@@ -284,6 +285,7 @@ impl App {
         self.open_name_new_agent_prompt(CreateAgentRequest::Starting {
             project,
             custom_name: None,
+            focus_on_ready: true,
         })
     }
 
@@ -4497,6 +4499,7 @@ mod tests {
             macro_bar: None,
             macro_deliveries: std::collections::HashMap::new(),
             pending_macro_sends: Vec::new(),
+            pending_starting_macro: None,
             sigwinch_flag: Arc::new(AtomicBool::new(false)),
             force_redraw: false,
             welcome_tip_index: 0,

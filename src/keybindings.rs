@@ -389,7 +389,7 @@ impl Action {
             Action::NewTerminal => "Spawn a new companion terminal for the selected agent.",
             Action::ExitInteractive => "Exit interactive mode (stop forwarding keys to agent).",
             Action::OpenMacroBar => {
-                "Open the macro bar to run a macro in the agent or companion terminal."
+                "Open the macro bar to run a macro in the agent, companion terminal, or a new Starting Point agent."
             }
             Action::PasteSelectionToTerminal => {
                 "Paste selected text into the opposite agent or terminal pane without submitting it."
@@ -1169,7 +1169,7 @@ pub const BINDING_DEFS: &[BindingDef] = &[
         scopes: &[BindingScope::Interactive, BindingScope::Center],
         help: Some(HelpEntry {
             section: "Agent pane",
-            description: "Open the macro bar to run a macro in the agent or companion terminal",
+            description: "Open the macro bar to run a macro in the agent, companion terminal, or a new Starting Point agent",
         }),
         hint_contexts: &[],
         palette: Some(PaletteEntry {

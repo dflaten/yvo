@@ -63,7 +63,7 @@ Recent fork additions include:
 - Always-visible diffs against the base branch, with easy rebasing.
 - Queued comments on selected diff lines that can be sent back to an agent.
 - OpenCode session resume and discovery.
-- Cross-pane macros with short descriptions, auto-created targets, optional Enter submission, background delivery badges, and configurable focus.
+- Cross-pane macros with short descriptions, auto-created targets (including new Starting Point agents), optional Enter submission, background delivery badges, and configurable focus.
 - Delegated worktrees: an agent can delegate work into a linked worktree in the
   same repository or another project, wait for a structured result, and collect
   the child's changes.

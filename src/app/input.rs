@@ -1908,7 +1908,7 @@ impl App {
     /// Open the macro command bar. Reused by the interactive PTY byte path
     /// and the non-interactive center-pane binding/palette command.
     pub(crate) fn open_macro_bar(&mut self) -> Result<()> {
-        if self.selected_session().is_none() {
+        if self.selected_session().is_none() && !self.has_starting_macros() {
             self.set_error("Select an agent session first.");
             return Ok(());
         }
@@ -1931,7 +1931,19 @@ impl App {
         Ok(())
     }
 
+    pub(crate) fn has_starting_macros(&self) -> bool {
+        self.config
+            .macros
+            .entries
+            .values()
+            .any(|entry| entry.surface == MacroSurface::Starting)
+    }
+
     fn run_macro(&mut self, name: String, entry: crate::config::MacroEntry) {
+        if entry.surface == MacroSurface::Starting {
+            self.run_starting_macro(&name, &entry);
+            return;
+        }
         let Some(session) = self.selected_session().cloned() else {
             self.set_error("Select an agent session first.");
             return;
@@ -1940,6 +1952,7 @@ impl App {
             MacroSurface::Agent => SessionSurface::Agent,
             MacroSurface::Terminal => SessionSurface::Terminal,
             MacroSurface::Both => self.session_surface,
+            MacroSurface::Starting => unreachable!(),
         };
         let payload = macro_payload_bytes(&entry.text, entry.submit);
         match target {
@@ -1949,6 +1962,52 @@ impl App {
             SessionSurface::Terminal => {
                 self.send_macro_to_terminal(&session, &name, payload, entry.submit);
             }
+        }
+    }
+
+    fn run_starting_macro(&mut self, macro_name: &str, entry: &crate::config::MacroEntry) {
+        if self.create_agent_in_flight {
+            self.set_error(format!(
+                "Could not run macro \"{macro_name}\": an agent is already being created or forked. Wait for it to finish."
+            ));
+            return;
+        }
+        let Some(project) = self
+            .projects
+            .iter()
+            .find(|project| project.is_starting())
+            .cloned()
+        else {
+            self.set_error(format!(
+                "Could not run macro \"{macro_name}\": the starting folder is unavailable."
+            ));
+            return;
+        };
+        let focus = self.config.ui.macro_focus_on_launch;
+        let payload = macro_payload_bytes(&entry.text, entry.submit);
+        let request = CreateAgentRequest::Starting {
+            project,
+            custom_name: Some(macro_name.to_string()),
+            focus_on_ready: focus,
+        };
+        let busy = format!(
+            "Creating Starting Point agent \"{macro_name}\" to run macro \"{macro_name}\"..."
+        );
+        self.pending_starting_macro = Some(PendingStartingMacro {
+            macro_name: macro_name.to_string(),
+            payload,
+            submit: entry.submit,
+            focus_on_ready: focus,
+        });
+        if let Err(err) = self.dispatch_create_agent_request_with_role(
+            request,
+            busy,
+            crate::model::AgentRole::Orchestrator,
+        ) {
+            self.pending_starting_macro = None;
+            self.set_error(format!(
+                "Could not run macro \"{macro_name}\": failed to create Starting Point agent: {err:#}"
+            ));
         }
     }
 
@@ -8375,11 +8434,11 @@ mod tests {
         KillRunningFooterAction, KillRunningPrompt, KillableRuntime, KillableRuntimeKind, LeftItem,
         LeftSection, MacroBarState, MacroDeliveryState, MouseClickTarget, MouseLayoutState,
         NameNewAgentFocus, NonDefaultBranchAction, OverlayCheckbox, OverlayCheckboxId,
-        OverlayMouseLayout, OverlayMouseLayoutState, PendingMacroSend, PickProjectWorktreePrompt,
-        ProcessInfo, ProjectWorktreeEntry, PromptState, PullTarget, PushOutcome, QueuedDiffComment,
-        ResolvedPullRequest, ResourceStats, RightSection, RuntimeTargetId, StartupCommandLogPrompt,
-        TermGridPos, TerminalSelection, TextInput, WatchedWorktree, WorkerEvent,
-        WorktreeCleanupCandidate,
+        OverlayMouseLayout, OverlayMouseLayoutState, PendingMacroSend, PendingStartingMacro,
+        PickProjectWorktreePrompt, ProcessInfo, ProjectWorktreeEntry, PromptState, PullTarget,
+        PushOutcome, QueuedDiffComment, ResolvedPullRequest, ResourceStats, RightSection,
+        RuntimeTargetId, StartupCommandLogPrompt, TermGridPos, TerminalSelection, TextInput,
+        WatchedWorktree, WorkerEvent, WorktreeCleanupCandidate,
     };
     use crate::clipboard::Clipboard;
     use crate::config::{Config, ProjectConfig, YvoPaths};
@@ -8690,6 +8749,7 @@ mod tests {
             macro_bar: None,
             macro_deliveries: std::collections::HashMap::new(),
             pending_macro_sends: Vec::new(),
+            pending_starting_macro: None,
             sigwinch_flag: Arc::new(AtomicBool::new(false)),
             force_redraw: false,
             welcome_tip_index: 0,
@@ -17954,6 +18014,414 @@ cyan = "#00ffff"
             app.macro_bar.is_some(),
             "Center-scoped macro binding should open the bar without a live PTY"
         );
+    }
+
+    #[test]
+    fn open_macro_bar_allows_starting_macro_without_a_selected_session() {
+        let mut app = test_app(default_bindings());
+        app.selected_left = 0;
+        assert!(
+            app.selected_session().is_none(),
+            "the project header should not select a session"
+        );
+        app.config.macros.entries.insert(
+            "Plan".to_string(),
+            crate::config::MacroEntry {
+                text: "run the planning skill".to_string(),
+                description: String::new(),
+                surface: crate::config::MacroSurface::Starting,
+                submit: true,
+            },
+        );
+
+        app.open_macro_bar().expect("open macro bar");
+
+        assert!(
+            app.macro_bar.is_some(),
+            "a Starting Point macro should open the bar without a selected session"
+        );
+    }
+
+    #[test]
+    fn starting_macro_creates_a_starting_agent_and_queues_its_text() {
+        let mut app = test_app(default_bindings());
+        app.projects[0].id = STARTING_PROJECT_ID.to_string();
+        app.projects[0].name = crate::model::STARTING_PROJECT_NAME.to_string();
+        app.projects[0].path = app.paths.starting_root().to_string_lossy().to_string();
+        app.config.macros.entries.insert(
+            "Plan".to_string(),
+            crate::config::MacroEntry {
+                text: "run the planning skill".to_string(),
+                description: String::new(),
+                surface: crate::config::MacroSurface::Starting,
+                submit: true,
+            },
+        );
+
+        app.open_macro_bar().expect("open macro bar");
+        app.handle_macro_bar_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("run macro");
+
+        assert!(app.macro_bar.is_none(), "macro bar closes after send");
+        assert!(
+            app.create_agent_in_flight,
+            "the Starting Point agent creation should start immediately"
+        );
+        let pending = app
+            .pending_starting_macro
+            .as_ref()
+            .expect("macro waits for the new starting agent");
+        assert_eq!(pending.macro_name, "Plan");
+        assert_eq!(pending.payload, b"run the planning skill\r");
+        assert!(pending.submit);
+        assert!(
+            app.status
+                .message()
+                .contains("Creating Starting Point agent"),
+            "status should explain that the starting agent is launching; got: {}",
+            app.status.message()
+        );
+    }
+
+    #[test]
+    fn starting_macro_fails_when_agent_creation_is_already_in_flight() {
+        let mut app = test_app(default_bindings());
+        app.create_agent_in_flight = true;
+        app.config.macros.entries.insert(
+            "Plan".to_string(),
+            crate::config::MacroEntry {
+                text: "run the planning skill".to_string(),
+                description: String::new(),
+                surface: crate::config::MacroSurface::Starting,
+                submit: true,
+            },
+        );
+
+        app.open_macro_bar().expect("open macro bar");
+        app.handle_macro_bar_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("run macro");
+
+        assert!(app.pending_starting_macro.is_none());
+        assert!(
+            app.status.message().contains("already being created"),
+            "status should explain the conflict; got: {}",
+            app.status.message()
+        );
+    }
+
+    #[test]
+    fn create_agent_failure_reports_the_starting_macro_error() {
+        let mut app = test_app(default_bindings());
+        app.create_agent_in_flight = true;
+        app.pending_starting_macro = Some(PendingStartingMacro {
+            macro_name: "Plan".to_string(),
+            payload: b"run the planning skill\r".to_vec(),
+            submit: true,
+            focus_on_ready: false,
+        });
+
+        app.worker_tx
+            .send(WorkerEvent::CreateAgentFailed("boom".to_string()))
+            .expect("send create failure");
+        app.drain_events();
+
+        assert!(app.pending_starting_macro.is_none());
+        assert!(!app.create_agent_in_flight);
+        assert!(
+            app.status
+                .message()
+                .contains("Could not run macro \"Plan\"")
+                && app.status.message().contains("boom"),
+            "status should surface the macro and create failure; got: {}",
+            app.status.message()
+        );
+    }
+
+    #[test]
+    fn agent_launch_failure_reports_the_starting_macro_error() {
+        let mut app = test_app(default_bindings());
+        app.projects[0].id = STARTING_PROJECT_ID.to_string();
+        app.projects[0].name = crate::model::STARTING_PROJECT_NAME.to_string();
+        app.projects[0].path = app.paths.starting_root().to_string_lossy().to_string();
+        let session = AgentSession {
+            id: "starting-plan".to_string(),
+            project_id: STARTING_PROJECT_ID.to_string(),
+            project_path: Some(app.projects[0].path.clone()),
+            provider: ProviderKind::from_str("codex"),
+            source_branch: String::new(),
+            branch_name: "Plan".to_string(),
+            worktree_path: app
+                .paths
+                .starting_root()
+                .join("Plan")
+                .to_string_lossy()
+                .to_string(),
+            title: Some("Plan".to_string()),
+            role: crate::model::AgentRole::Orchestrator,
+            launch_mode: None,
+            started_providers: Vec::new(),
+            provider_session_ids: Default::default(),
+            desired_running: true,
+            auto_reopen_enabled: true,
+            status: SessionStatus::Active,
+            group_id: None,
+            parent_session_id: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        app.pending_starting_macro = Some(PendingStartingMacro {
+            macro_name: "Plan".to_string(),
+            payload: b"run the planning skill\r".to_vec(),
+            submit: true,
+            focus_on_ready: false,
+        });
+        app.create_agent_in_flight = true;
+        let request = app.agent_launch_request(
+            session,
+            false,
+            AgentLaunchKind::Create {
+                status_message: "Created starting agent".to_string(),
+                repo_path: app.projects[0].path.clone(),
+                owns_worktree: false,
+                startup_result: None,
+                request_id: None,
+                focus_on_ready: false,
+                handoff_prompt: None,
+                project_added: false,
+                delegation_id: None,
+            },
+        );
+        app.worker_tx
+            .send(WorkerEvent::AgentLaunchFailed(Box::new(
+                crate::app::AgentLaunchFailedData {
+                    request,
+                    message: "spawn failed".to_string(),
+                },
+            )))
+            .expect("send launch failure");
+        app.drain_events();
+
+        assert!(app.pending_starting_macro.is_none());
+        assert!(!app.create_agent_in_flight);
+        assert!(
+            app.status
+                .message()
+                .contains("Could not run macro \"Plan\"")
+                && app.status.message().contains("spawn failed"),
+            "status should surface the macro and launch failure; got: {}",
+            app.status.message()
+        );
+    }
+
+    #[test]
+    fn starting_macro_text_is_sent_after_the_created_agent_is_ready() {
+        let mut app = test_app(default_bindings());
+        app.projects[0].id = STARTING_PROJECT_ID.to_string();
+        app.projects[0].name = crate::model::STARTING_PROJECT_NAME.to_string();
+        app.projects[0].path = app.paths.starting_root().to_string_lossy().to_string();
+        let worktree = app.paths.starting_root().join("Plan");
+        std::fs::create_dir_all(&worktree).expect("starting folder");
+        let session = AgentSession {
+            id: "starting-plan".to_string(),
+            project_id: STARTING_PROJECT_ID.to_string(),
+            project_path: Some(app.projects[0].path.clone()),
+            provider: ProviderKind::from_str("codex"),
+            source_branch: String::new(),
+            branch_name: "Plan".to_string(),
+            worktree_path: worktree.to_string_lossy().to_string(),
+            title: Some("Plan".to_string()),
+            role: crate::model::AgentRole::Orchestrator,
+            launch_mode: None,
+            started_providers: Vec::new(),
+            provider_session_ids: Default::default(),
+            desired_running: true,
+            auto_reopen_enabled: true,
+            status: SessionStatus::Active,
+            group_id: None,
+            parent_session_id: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        let client = PtyClient::spawn(
+            "/bin/sh",
+            &[
+                "-c".to_string(),
+                "printf ready; stty raw -echo; exec cat -v".to_string(),
+            ],
+            &worktree,
+            5,
+            80,
+            100,
+        )
+        .expect("spawn pty");
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        app.pending_starting_macro = Some(PendingStartingMacro {
+            macro_name: "Plan".to_string(),
+            payload: b"run the planning skill\r".to_vec(),
+            submit: true,
+            focus_on_ready: false,
+        });
+        app.create_agent_in_flight = true;
+        let request = app.agent_launch_request(
+            session.clone(),
+            false,
+            AgentLaunchKind::Create {
+                status_message: "Created starting agent".to_string(),
+                repo_path: app.projects[0].path.clone(),
+                owns_worktree: false,
+                startup_result: None,
+                request_id: None,
+                focus_on_ready: false,
+                handoff_prompt: None,
+                project_added: false,
+                delegation_id: None,
+            },
+        );
+        app.worker_tx
+            .send(WorkerEvent::AgentLaunchReady(Box::new(
+                crate::app::AgentLaunchReadyData {
+                    request,
+                    client,
+                    previous_provider_session_ids: Default::default(),
+                },
+            )))
+            .expect("send launch ready");
+        app.drain_events();
+
+        assert!(app.pending_starting_macro.is_none());
+        assert!(!app.create_agent_in_flight);
+        assert_eq!(app.pending_macro_sends.len(), 1);
+        assert_eq!(app.pending_macro_sends[0].session_id, "starting-plan");
+        assert_eq!(
+            app.macro_deliveries
+                .get("starting-plan")
+                .expect("delivery indicator")
+                .state,
+            MacroDeliveryState::Queued
+        );
+
+        app.flush_pending_macro_sends();
+
+        assert!(app.pending_macro_sends.is_empty());
+        assert_eq!(
+            app.macro_deliveries
+                .get("starting-plan")
+                .expect("delivery indicator")
+                .state,
+            MacroDeliveryState::Sent
+        );
+        assert!(
+            app.status
+                .message()
+                .contains("Sent macro \"Plan\" to agent \"Plan\" and pressed Enter."),
+            "status should report delivery; got: {}",
+            app.status.message()
+        );
+    }
+
+    #[test]
+    fn starting_macro_is_cleared_when_the_new_session_cannot_be_saved() {
+        let mut app = test_app(default_bindings());
+        app.projects[0].id = STARTING_PROJECT_ID.to_string();
+        app.projects[0].name = crate::model::STARTING_PROJECT_NAME.to_string();
+        app.projects[0].path = app.paths.starting_root().to_string_lossy().to_string();
+        let worktree = app.paths.starting_root().join("Plan");
+        std::fs::create_dir_all(&worktree).expect("starting folder");
+        let session = AgentSession {
+            id: "starting-plan".to_string(),
+            project_id: STARTING_PROJECT_ID.to_string(),
+            project_path: Some(app.projects[0].path.clone()),
+            provider: ProviderKind::from_str("codex"),
+            source_branch: String::new(),
+            branch_name: "Plan".to_string(),
+            worktree_path: worktree.to_string_lossy().to_string(),
+            title: Some("Plan".to_string()),
+            role: crate::model::AgentRole::Orchestrator,
+            launch_mode: None,
+            started_providers: Vec::new(),
+            provider_session_ids: Default::default(),
+            desired_running: true,
+            auto_reopen_enabled: true,
+            status: SessionStatus::Active,
+            group_id: None,
+            parent_session_id: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        let client = PtyClient::spawn(
+            "/bin/sh",
+            &["-c".to_string(), "exec sleep 5".to_string()],
+            &worktree,
+            5,
+            80,
+            100,
+        )
+        .expect("spawn pty");
+        let conn = rusqlite::Connection::open(&app.paths.sessions_db_path).expect("db");
+        conn.execute_batch("drop table agent_sessions")
+            .expect("drop sessions table");
+        app.pending_starting_macro = Some(PendingStartingMacro {
+            macro_name: "Plan".to_string(),
+            payload: b"run the planning skill\r".to_vec(),
+            submit: true,
+            focus_on_ready: false,
+        });
+        app.create_agent_in_flight = true;
+        let request = app.agent_launch_request(
+            session,
+            false,
+            AgentLaunchKind::Create {
+                status_message: "Created starting agent".to_string(),
+                repo_path: app.projects[0].path.clone(),
+                owns_worktree: false,
+                startup_result: None,
+                request_id: None,
+                focus_on_ready: false,
+                handoff_prompt: None,
+                project_added: false,
+                delegation_id: None,
+            },
+        );
+        app.worker_tx
+            .send(WorkerEvent::AgentLaunchReady(Box::new(
+                crate::app::AgentLaunchReadyData {
+                    request,
+                    client,
+                    previous_provider_session_ids: Default::default(),
+                },
+            )))
+            .expect("send launch ready");
+        app.drain_events();
+
+        assert!(app.pending_starting_macro.is_none());
+        assert!(app.pending_macro_sends.is_empty());
+        assert!(
+            app.status
+                .message()
+                .contains("Could not run macro \"Plan\"")
+                && app.status.message().contains("could not be saved"),
+            "status should surface the macro persistence failure; got: {}",
+            app.status.message()
+        );
+    }
+
+    #[test]
+    fn macro_editor_cycles_target_to_starting_point() {
+        let mut app = test_app(default_bindings());
+        app.open_edit_macros();
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE))
+            .expect("new macro");
+        for _ in 0..3 {
+            app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+                .expect("cycle target");
+        }
+        match &app.prompt {
+            PromptState::EditMacros {
+                editing: Some(state),
+                ..
+            } => assert_eq!(state.surface, crate::config::MacroSurface::Starting),
+            other => panic!("expected macro editor, got {other:?}"),
+        }
     }
 
     #[test]

@@ -129,11 +129,12 @@ Tired of typing the same prompt over and over? Turn it into a macro. Macros are 
 "Review" = { text = "review this code for bugs and security issues", description = "Hunt for bugs in the current diff", surface = "agent", submit = true }
 "Build" = { text = "cargo build --release 2>&1", description = "Compile the release binary", surface = "terminal" }
 "Ship it" = { text = "run all tests, fix failures, then commit", description = "Test, fix, and commit", surface = "both", submit = true }
+"Plan mission" = { text = "run the planning skill", description = "Start a Starting Point agent with the planning skill", surface = "starting", submit = true }
 ```
 
 `description` is an optional one-line summary shown beside the macro name in the macro bar and editor. It makes a long list scannable; macros without one fall back to a preview of their text.
 
-`surface = "agent"` always sends to the agent, `surface = "terminal"` always sends to a companion terminal, and `surface = "both"` sends to whichever pane is active when the macro runs. Set `submit = true` to press Enter after sending so the prompt or command runs immediately; leave it out to inspect or edit the text before submitting.
+`surface = "agent"` always sends to the agent, `surface = "terminal"` always sends to a companion terminal, `surface = "both"` sends to whichever pane is active when the macro runs, and `surface = "starting"` creates a new Starting Point agent named after the macro and sends the macro text to it. Set `submit = true` to press Enter after sending so the prompt or command runs immediately; leave it out to inspect or edit the text before submitting.
 
 If you would rather jump to the agent or terminal pane that a macro runs in, set `macro_focus_on_launch = true` under `[ui]`.
 

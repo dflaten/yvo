@@ -71,7 +71,14 @@ impl App {
                 WorkerEvent::CreateAgentProgress(message) => self.set_busy(message),
                 WorkerEvent::CreateAgentFailed(message) => {
                     self.create_agent_in_flight = false;
-                    self.set_error(message);
+                    if let Some(pending) = self.pending_starting_macro.take() {
+                        self.set_error(format!(
+                            "Could not run macro \"{}\": failed to create Starting Point agent: {message}",
+                            pending.macro_name
+                        ));
+                    } else {
+                        self.set_error(message);
+                    }
                     self.pump_delegation_queue();
                 }
                 WorkerEvent::SplitOutPrepared { plan } => {
@@ -1840,6 +1847,11 @@ impl App {
                             session.branch_name
                         ),
                     );
+                } else if let Some(pending) = self.pending_starting_macro.take() {
+                    self.set_error(format!(
+                        "Could not run macro \"{}\": Starting Point agent \"{}\" was created but could not be saved: {err}",
+                        pending.macro_name, session.branch_name
+                    ));
                 } else {
                     self.set_error(format!("Failed to persist session: {err}"));
                 }
@@ -1972,6 +1984,9 @@ impl App {
                 self.set_info(status_message);
                 self.pump_delegation_queue();
             }
+            if session.is_starting() {
+                self.queue_starting_macro_for_session(&session);
+            }
             return;
         }
 
@@ -2040,6 +2055,31 @@ impl App {
         }
         // Any launch kind can complete while a macro is queued for the session.
         self.mark_pending_macros_ready(&session.id);
+    }
+
+    /// Attach the macro that created this Starting Point agent to the new
+    /// session so `flush_pending_macro_sends` can deliver it once the provider
+    /// is ready for input.
+    pub(crate) fn queue_starting_macro_for_session(&mut self, session: &AgentSession) {
+        let Some(pending) = self.pending_starting_macro.take() else {
+            return;
+        };
+        let now = Instant::now();
+        self.pending_macro_sends.push(PendingMacroSend {
+            session_id: session.id.clone(),
+            macro_name: pending.macro_name,
+            payload: pending.payload,
+            submit: pending.submit,
+            focus_on_ready: pending.focus_on_ready,
+            queued_at: now,
+            ready_at: Some(now),
+        });
+        self.record_macro_delivery(
+            &session.id,
+            None,
+            SessionSurface::Agent,
+            MacroDeliveryState::Queued,
+        );
     }
 
     fn mark_pending_macros_ready(&mut self, session_id: &str) {
@@ -2281,6 +2321,12 @@ impl App {
         self.agent_launches_in_flight.remove(&session.id);
 
         let pending = self.take_pending_macros_for_session(&session.id);
+        let pending_starting_macro =
+            if session.is_starting() && matches!(request.kind, AgentLaunchKind::Create { .. }) {
+                self.pending_starting_macro.take()
+            } else {
+                None
+            };
         if let Some(first) = pending.first() {
             self.macro_deliveries.remove(&session.id);
             let extra = if pending.len() > 1 {
@@ -2333,6 +2379,12 @@ impl App {
                             session.branch_name
                         ),
                     );
+                } else if let Some(pending) = pending_starting_macro {
+                    self.set_error(format!(
+                        "Could not run macro \"{}\": failed to launch Starting Point agent \"{}\": {message}",
+                        pending.macro_name, session.branch_name
+                    ));
+                    self.pump_delegation_queue();
                 } else {
                     self.set_error(message);
                     self.pump_delegation_queue();
@@ -3512,6 +3564,10 @@ pub(crate) fn run_create_agent_job(
     } else {
         role
     };
+    let focus_on_ready = match &request {
+        CreateAgentRequest::Starting { focus_on_ready, .. } => *focus_on_ready,
+        _ => true,
+    };
     let source_pr = match &request {
         CreateAgentRequest::PullRequest {
             host,
@@ -3749,6 +3805,7 @@ pub(crate) fn run_create_agent_job(
         CreateAgentRequest::Starting {
             project,
             custom_name,
+            ..
         } => {
             let Some(custom_name) = custom_name else {
                 let _ = worker_tx.send(WorkerEvent::CreateAgentFailed(
@@ -4291,7 +4348,7 @@ pub(crate) fn run_create_agent_job(
             owns_worktree,
             startup_result,
             request_id: None,
-            focus_on_ready: true,
+            focus_on_ready,
             handoff_prompt,
             project_added: false,
             delegation_id: None,
@@ -6836,6 +6893,7 @@ mod tests {
             CreateAgentRequest::Starting {
                 project,
                 custom_name: Some("Notes".to_string()),
+                focus_on_ready: true,
             },
             paths.clone(),
             config,
@@ -6895,6 +6953,7 @@ mod tests {
             CreateAgentRequest::Starting {
                 project,
                 custom_name: Some("missing-provider".to_string()),
+                focus_on_ready: true,
             },
             paths.clone(),
             config,
@@ -6944,6 +7003,7 @@ mod tests {
             CreateAgentRequest::Starting {
                 project,
                 custom_name: Some("add-address-field".to_string()),
+                focus_on_ready: true,
             },
             paths,
             config,
