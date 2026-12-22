@@ -1973,7 +1973,7 @@ impl App {
     }
 
     fn run_starting_macro(&mut self, macro_name: &str, entry: &crate::config::MacroEntry) {
-        if self.create_agent_in_flight {
+        if !entry.ask_name && self.create_agent_in_flight {
             self.set_error(format!(
                 "Could not run macro \"{macro_name}\": an agent is already being created or forked. Wait for it to finish."
             ));
@@ -18383,6 +18383,46 @@ cyan = "#00ffff"
             PromptState::NameNewAgent { input, .. } => {
                 assert_eq!(input.text, "Plan-mission");
                 assert!(git::is_valid_agent_name(&input.text));
+            }
+            other => panic!("expected name prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn starting_macro_ask_name_opens_prompt_even_when_creation_is_in_flight() {
+        let mut app = test_app(default_bindings());
+        app.create_agent_in_flight = true;
+        app.projects[0].id = STARTING_PROJECT_ID.to_string();
+        app.projects[0].name = crate::model::STARTING_PROJECT_NAME.to_string();
+        app.projects[0].path = app.paths.starting_root().to_string_lossy().to_string();
+        app.config.macros.entries.insert(
+            "Plan".to_string(),
+            crate::config::MacroEntry {
+                text: "run the planning skill".to_string(),
+                description: String::new(),
+                surface: crate::config::MacroSurface::Starting,
+                submit: true,
+                focus_on_launch: None,
+                ask_name: true,
+            },
+        );
+
+        app.open_macro_bar().expect("open macro bar");
+        app.handle_macro_bar_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("run macro");
+
+        assert!(app.pending_starting_macro.is_none());
+        match &app.prompt {
+            PromptState::NameNewAgent {
+                input,
+                pending_macro,
+                ..
+            } => {
+                assert_eq!(input.text, "Plan");
+                assert!(
+                    pending_macro.is_some(),
+                    "the prompt should carry the macro while another agent is being created"
+                );
             }
             other => panic!("expected name prompt, got {other:?}"),
         }
