@@ -1973,6 +1973,9 @@ impl App {
     }
 
     fn run_starting_macro(&mut self, macro_name: &str, entry: &crate::config::MacroEntry) {
+        // An ask-name macro always opens its name prompt so the user can name
+        // the new agent immediately. The confirm handler re-checks whether a
+        // creation is still in flight before dispatching.
         if !entry.ask_name && self.create_agent_in_flight {
             self.set_error(format!(
                 "Could not run macro \"{macro_name}\": an agent is already being created or forked. Wait for it to finish."
