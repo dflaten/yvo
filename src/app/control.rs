@@ -2168,13 +2168,25 @@ pub(crate) fn orchestrator_contract_prompt() -> String {
     )
 }
 
-/// Contract for a Starting Point orchestrator. It has no repository of its own,
-/// so the prompt explains where to delegate without sending the agent on a
-/// pointless scan of the new, empty starting folder.
-pub(crate) fn starting_orchestrator_contract_prompt() -> String {
+/// File name of the yvo-written orchestrator contract in a starting folder.
+/// Providers that load `AGENTS.md` see it as project context at launch, so
+/// Starting Point agents receive their role without a startup prompt turn.
+pub(crate) const STARTING_INSTRUCTIONS_FILE: &str = "AGENTS.md";
+
+/// Contract written to `AGENTS.md` in every new Starting Point folder. It has
+/// no repository of its own, so the instructions explain where to delegate
+/// without sending the agent on a pointless scan of the freshly created folder.
+pub(crate) fn starting_orchestrator_contract_instructions() -> String {
     format!(
-        "You are the orchestrator for this Starting Point mission. This agent has no git repository: do not treat this starting folder as a code worktree. The folder is empty at launch and only holds notes or a plan you write, so do not spend time inspecting it for context. You may write mission notes or a plan here, but every code change belongs in a delegated child. When the task needs repository context, inspect registered projects and arbitrary checkouts read-only, and keep the mission plan in the starting folder so it survives a resume. Decompose the task, write self-contained briefs, and delegate every code change with \"$YVO_BIN\" agent delegate --project <id> or --repo <path>. {ORCHESTRATOR_RESULT_RULES} When the work finds a home, tell the user which project should own it."
+        "# Starting Point orchestrator\n\nYou are the orchestrator for this Starting Point mission. This agent has no git repository: do not treat this starting folder as a code worktree. This yvo-generated `AGENTS.md` is the only file here at launch, so do not spend time inspecting the folder for project context. You may write mission notes or a plan in other files here, but every code change belongs in a delegated child. When the task needs repository context, inspect registered projects and arbitrary checkouts read-only, and keep the mission plan in the starting folder so it survives a resume. Decompose the task, write self-contained briefs, and delegate every code change with \"$YVO_BIN\" agent delegate --project <id> or --repo <path>. {ORCHESTRATOR_RESULT_RULES} When the work finds a home, tell the user which project should own it. This file is yvo-managed and is not copied when the mission is promoted or attached to a project, so keep notes in separate files.\n"
     )
+}
+
+pub(crate) fn write_starting_orchestrator_instructions(dir: &Path) -> Result<()> {
+    let path = dir.join(STARTING_INSTRUCTIONS_FILE);
+    fs::write(&path, starting_orchestrator_contract_instructions())
+        .with_context(|| format!("failed to write {}", path.display()))?;
+    Ok(())
 }
 
 /// Environment variables injected into agent PTYs so the `yvo` CLI can talk

@@ -114,12 +114,15 @@ folder** or **notebook**, not a scratch workspace.
 ## What the agent is told
 
 Starting agents get a tailored orchestrator contract instead of the generic
-project-orchestrator contract. It should say, in addition to the existing
-coordinate-only rules:
+project-orchestrator contract. yvo writes it to an `AGENTS.md` file in the
+starting folder when the agent is created, so providers that load `AGENTS.md`
+receive the role as context at launch instead of spending a startup prompt
+turn. It says, in addition to the existing coordinate-only rules:
 
 - You have no repository. Do not treat the starting folder as a code worktree;
   notes and plans are fine.
-- The starting folder is empty at launch; do not inspect it for context.
+- The only file in the starting folder at launch is yvo's generated
+  `AGENTS.md`; do not inspect the folder for context.
 - When a task needs repository context, inspect registered projects and
   arbitrary checkouts read-only.
 - Delegate code changes with `yvo agent delegate --project <id>` or
@@ -127,8 +130,11 @@ coordinate-only rules:
 - Keep the mission plan in the starting folder so the work survives a resume.
 - When the work finds a home, tell the user which project should own it.
 
-This is a small change to `orchestrator_contract_prompt()` in
-`src/app/control.rs`, selected by whether the session is starting.
+The generated file is yvo-managed and is excluded when the mission is promoted
+or attached to a project, so Starting Point rules never leak into a project or
+overwrite a project's own `AGENTS.md`. Fresh starting-agent launches do not get
+a startup handoff prompt; project orchestrators keep the generic
+`orchestrator_contract_prompt()` in `src/app/control.rs`.
 
 ## The right pane
 
@@ -216,7 +222,8 @@ Touch points:
 - `src/app/sessions.rs`: create prompt, promotion prompt copy, palette actions.
 - `src/app/input.rs`: header activation, empty-row activation, hidden role control.
 - `src/app/workers.rs`: create-job role enforcement and status messages.
-- `src/app/control.rs`: tailored starting-orchestrator contract.
+- `src/app/control.rs`: tailored starting-orchestrator contract and
+  `AGENTS.md` writer.
 - `src/config.rs`: renamed right-pane key with alias, config comments.
 - `src/keybindings.rs`: command labels, palette names, and legacy aliases.
 - `README.md`, `docs/user-guide.md`: replace the Scratch story.

@@ -4252,12 +4252,26 @@ pub(crate) fn run_create_agent_job(
     let _ = worker_tx.send(WorkerEvent::CreateAgentProgress(launch_message));
     // crossterm::terminal::size() returns (cols, rows).
     let (cols, rows) = term_size;
-    let handoff_prompt = if role.is_orchestrator() {
-        Some(if project.is_starting() {
-            super::control::starting_orchestrator_contract_prompt()
-        } else {
-            super::control::orchestrator_contract_prompt()
-        })
+    if project.is_starting()
+        && let Err(err) =
+            super::control::write_starting_orchestrator_instructions(Path::new(&worktree_path))
+    {
+        let instructions_path =
+            Path::new(&worktree_path).join(super::control::STARTING_INSTRUCTIONS_FILE);
+        logger::error(&format!(
+            "failed to write starting instructions for {}: {err:#}",
+            session.id
+        ));
+        let _ = fs::remove_file(&instructions_path);
+        let _ = fs::remove_dir(Path::new(&worktree_path));
+        let _ = worker_tx.send(WorkerEvent::CreateAgentFailed(format!(
+            "Failed to write starting agent instructions to {}: {err:#}",
+            instructions_path.display()
+        )));
+        return;
+    }
+    let handoff_prompt = if role.is_orchestrator() && !project.is_starting() {
+        Some(super::control::orchestrator_contract_prompt())
     } else {
         None
     };
@@ -4302,6 +4316,17 @@ fn unique_starting_branch(
         name = format!("{base}-{suffix}");
         suffix = suffix.saturating_add(1);
     }
+}
+
+/// Copy user work out of a starting folder, skipping yvo's generated
+/// orchestrator instructions so Starting Point rules never leak into a project
+/// or overwrite an existing project's `AGENTS.md`.
+fn copy_starting_workspace_contents(source: &Path, destination: &Path) -> Result<()> {
+    git::copy_worktree_contents_into_excluding(
+        source,
+        destination,
+        &[super::control::STARTING_INSTRUCTIONS_FILE],
+    )
 }
 
 fn converted_starting_session(
@@ -4379,7 +4404,7 @@ pub(crate) fn run_starting_conversion_job(
                         worktree_path.display()
                     )));
                     if let Err(err) =
-                        git::copy_worktree_contents_into(&starting_path, &worktree_path)
+                        copy_starting_workspace_contents(&starting_path, &worktree_path)
                     {
                         let _ = git::remove_worktree(&destination, &worktree_path, &branch_name);
                         return Err(err.context(
@@ -4452,7 +4477,7 @@ pub(crate) fn run_starting_conversion_job(
                     "Copying starting files into worktree \"{}\"...",
                     worktree_path.display()
                 )));
-                if let Err(err) = git::copy_worktree_contents_into(&starting_path, &worktree_path) {
+                if let Err(err) = copy_starting_workspace_contents(&starting_path, &worktree_path) {
                     let _ = git::remove_worktree(&repo_path, &worktree_path, &branch_name);
                     return Err(err.context("failed to copy starting files into the new worktree"));
                 }
@@ -4537,7 +4562,7 @@ fn prepare_new_project_from_starting(
                 "destination is inside an existing git repository. Choose a path outside it."
             ));
         }
-        git::copy_worktree_contents_into(starting_path, destination)
+        copy_starting_workspace_contents(starting_path, destination)
             .context("failed to copy starting files into the new project")?;
         git::init_repository_with_initial_commit(destination)?;
 
@@ -6723,6 +6748,15 @@ mod tests {
         let starting = tmp.path().join("starting").join("ad-hoc");
         std::fs::create_dir_all(&starting).expect("starting dir");
         std::fs::write(starting.join("note.txt"), "from starting\n").expect("starting file");
+        std::fs::write(
+            starting.join(super::super::control::STARTING_INSTRUCTIONS_FILE),
+            "starting orchestrator contract\n",
+        )
+        .expect("starting instructions");
+        std::fs::write(repo.join("AGENTS.md"), "project instructions\n")
+            .expect("project instructions");
+        run_git(&repo, &["add", "AGENTS.md"]);
+        run_git(&repo, &["commit", "-m", "project instructions"]);
 
         let project = test_project(&repo);
         let mut session = test_session(&starting);
@@ -6766,6 +6800,12 @@ mod tests {
                 .expect("project file preserved"),
             "from project\n",
             "converting into an existing project must not delete its tracked files"
+        );
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&outcome.session.worktree_path).join("AGENTS.md"))
+                .expect("project instructions preserved"),
+            "project instructions\n",
+            "starting instructions must not overwrite an existing project's AGENTS.md"
         );
         assert_eq!(
             std::fs::read_to_string(starting.join("note.txt")).expect("backup file"),
@@ -6834,7 +6874,55 @@ mod tests {
     }
 
     #[test]
-    fn orchestrator_create_job_sets_role_mode_and_contract_prompt() {
+    fn starting_create_failure_before_launch_keeps_the_folder_empty_or_removed() {
+        let tmp = tempdir().expect("tempdir");
+        let paths = test_paths(tmp.path());
+        let mut project = test_project(tmp.path());
+        project.id = STARTING_PROJECT_ID.to_string();
+        project.name = STARTING_PROJECT_NAME.to_string();
+        project.path = paths.starting_root().to_string_lossy().to_string();
+        project.default_provider = ProviderKind::from_str("opencode");
+        let mut config = Config::default();
+        config
+            .providers
+            .commands
+            .get_mut("opencode")
+            .expect("opencode provider")
+            .command = "definitely-missing-provider-command".to_string();
+        let (worker_tx, worker_rx) = mpsc::channel();
+
+        run_create_agent_job(
+            CreateAgentRequest::Starting {
+                project,
+                custom_name: Some("missing-provider".to_string()),
+            },
+            paths.clone(),
+            config,
+            Vec::new(),
+            worker_tx,
+            (80, 24),
+            crate::model::AgentRole::Worker,
+        );
+
+        loop {
+            match worker_rx.recv().expect("worker event") {
+                WorkerEvent::CreateAgentFailed(_) => break,
+                WorkerEvent::CreateAgentProgress(_) => {}
+                _ => panic!("expected create failure"),
+            }
+        }
+        let starting_root = paths.starting_root();
+        let leftovers = std::fs::read_dir(&starting_root)
+            .map(|entries| entries.filter_map(Result::ok).collect::<Vec<_>>())
+            .unwrap_or_default();
+        assert!(
+            leftovers.is_empty(),
+            "failed creates before launch must not leave a non-empty starting folder behind"
+        );
+    }
+
+    #[test]
+    fn starting_orchestrator_create_job_writes_contract_to_agents_md() {
         let tmp = tempdir().expect("tempdir");
         let paths = test_paths(tmp.path());
         let mut project = test_project(tmp.path());
@@ -6879,35 +6967,106 @@ mod tests {
                             .env
                             .contains(&("YVO_AGENT_ROLE".to_string(), "orchestrator".to_string()))
                     );
+                    let workspace = Path::new(&session.worktree_path);
+                    let instructions_path =
+                        workspace.join(super::super::control::STARTING_INSTRUCTIONS_FILE);
+                    assert!(instructions_path.is_file());
+                    assert!(
+                        !workspace.join("CLAUDE.md").exists(),
+                        "Claude now loads AGENTS.md, so no CLAUDE.md should be written"
+                    );
+                    let instructions =
+                        std::fs::read_to_string(&instructions_path).expect("instructions file");
+                    assert!(instructions.contains("You are the orchestrator"));
+                    assert!(instructions.contains("no git repository"));
+                    assert!(instructions.contains("--repo"));
+                    assert!(
+                        instructions
+                            .contains("do not treat this starting folder as a code worktree")
+                    );
+                    assert!(instructions.contains("You may write mission notes"));
+                    assert!(
+                        instructions.contains("only file here at launch"),
+                        "instructions should describe the generated AGENTS.md instead of an empty folder"
+                    );
+                    assert!(
+                        instructions.contains("do not spend time inspecting"),
+                        "the contract should explicitly skip scanning the new starting folder"
+                    );
                     match &data.request.kind {
                         AgentLaunchKind::Create { handoff_prompt, .. } => {
-                            let prompt = handoff_prompt.as_deref().expect("contract prompt");
-                            assert!(prompt.contains("You are the orchestrator"));
-                            assert!(prompt.contains("no git repository"));
-                            assert!(prompt.contains("--repo"));
                             assert!(
-                                prompt.contains(
-                                    "do not treat this starting folder as a code worktree"
-                                )
-                            );
-                            assert!(prompt.contains("You may write mission notes"));
-                            assert!(
-                                prompt.contains("empty at launch"),
-                                "starting agents should not scan the new folder for context"
-                            );
-                            assert!(
-                                prompt.contains("do not spend time inspecting it for context"),
-                                "the contract should explicitly skip the empty starting folder"
+                                handoff_prompt.is_none(),
+                                "starting agents receive the contract from AGENTS.md, not a startup prompt turn"
                             );
                             let args = launch_args_for_request(&data.request);
                             assert!(
                                 args.is_empty(),
-                                "stock OpenCode must launch bare and receive the contract through typed delivery"
+                                "stock OpenCode must launch bare without a startup prompt"
                             );
                             assert!(
                                 initial_prompt_args_for_request(&data.request).is_none(),
                                 "stock OpenCode must not pass --prompt before its configured agents load"
                             );
+                        }
+                        _ => panic!("expected create launch"),
+                    }
+                    break;
+                }
+                WorkerEvent::CreateAgentProgress(_) => {}
+                _ => panic!("expected agent launch ready event"),
+            }
+        }
+    }
+
+    #[test]
+    fn project_orchestrator_create_job_still_uses_contract_prompt() {
+        let tmp = tempdir().expect("tempdir");
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).expect("repo dir");
+        init_repo_with_branch(&repo, "backup");
+        let paths = test_paths(tmp.path());
+        let project = test_project(&repo);
+        let mut config = Config::default();
+        config
+            .providers
+            .commands
+            .get_mut("codex")
+            .expect("codex provider")
+            .command = "true".to_string();
+        let (worker_tx, worker_rx) = mpsc::channel();
+
+        run_create_agent_job(
+            CreateAgentRequest::NewProject {
+                project,
+                custom_name: Some("project-orch".to_string()),
+                use_existing_branch: false,
+                pull_before_create: false,
+            },
+            paths,
+            config,
+            Vec::new(),
+            worker_tx,
+            (80, 24),
+            crate::model::AgentRole::Orchestrator,
+        );
+
+        loop {
+            match worker_rx.recv().expect("worker event") {
+                WorkerEvent::AgentLaunchReady(data) => {
+                    assert!(data.request.session.role.is_orchestrator());
+                    let workspace = Path::new(&data.request.session.worktree_path);
+                    assert!(
+                        !workspace
+                            .join(super::super::control::STARTING_INSTRUCTIONS_FILE)
+                            .exists(),
+                        "project worktrees must not receive Starting Point instructions"
+                    );
+                    match &data.request.kind {
+                        AgentLaunchKind::Create { handoff_prompt, .. } => {
+                            let prompt = handoff_prompt.as_deref().expect("contract prompt");
+                            assert!(prompt.contains("You are the orchestrator"));
+                            assert!(!prompt.contains("Starting Point mission"));
                         }
                         _ => panic!("expected create launch"),
                     }
@@ -6927,6 +7086,11 @@ mod tests {
         let starting = tmp.path().join("starting").join("ad-hoc");
         std::fs::create_dir_all(&starting).expect("starting dir");
         std::fs::write(starting.join("note.txt"), "from starting\n").expect("starting file");
+        std::fs::write(
+            starting.join(super::super::control::STARTING_INSTRUCTIONS_FILE),
+            "starting orchestrator contract\n",
+        )
+        .expect("starting instructions");
         let destination = destination_tmp.path().join("new-project");
 
         let mut session = test_session(&starting);
@@ -6971,9 +7135,27 @@ mod tests {
             std::fs::read_to_string(worktree.join("note.txt")).expect("converted file"),
             "from starting\n"
         );
+        assert!(
+            !worktree
+                .join(super::super::control::STARTING_INSTRUCTIONS_FILE)
+                .exists(),
+            "promoted project worktrees must not inherit the Starting Point AGENTS.md"
+        );
+        assert!(
+            !destination
+                .join(super::super::control::STARTING_INSTRUCTIONS_FILE)
+                .exists(),
+            "promoted project history must not commit the Starting Point AGENTS.md"
+        );
         assert_eq!(
             std::fs::read_to_string(starting.join("note.txt")).expect("backup file"),
             "from starting\n"
+        );
+        assert!(
+            starting
+                .join(super::super::control::STARTING_INSTRUCTIONS_FILE)
+                .is_file(),
+            "the starting folder backup keeps its generated AGENTS.md"
         );
         assert!(outcome.status_message.contains("Promoted starting agent"));
     }
