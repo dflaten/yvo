@@ -18320,6 +18320,92 @@ cyan = "#00ffff"
     }
 
     #[test]
+    fn starting_macro_is_cleared_when_the_new_session_cannot_be_saved() {
+        let mut app = test_app(default_bindings());
+        app.projects[0].id = STARTING_PROJECT_ID.to_string();
+        app.projects[0].name = crate::model::STARTING_PROJECT_NAME.to_string();
+        app.projects[0].path = app.paths.starting_root().to_string_lossy().to_string();
+        let worktree = app.paths.starting_root().join("Plan");
+        std::fs::create_dir_all(&worktree).expect("starting folder");
+        let session = AgentSession {
+            id: "starting-plan".to_string(),
+            project_id: STARTING_PROJECT_ID.to_string(),
+            project_path: Some(app.projects[0].path.clone()),
+            provider: ProviderKind::from_str("codex"),
+            source_branch: String::new(),
+            branch_name: "Plan".to_string(),
+            worktree_path: worktree.to_string_lossy().to_string(),
+            title: Some("Plan".to_string()),
+            role: crate::model::AgentRole::Orchestrator,
+            launch_mode: None,
+            started_providers: Vec::new(),
+            provider_session_ids: Default::default(),
+            desired_running: true,
+            auto_reopen_enabled: true,
+            status: SessionStatus::Active,
+            group_id: None,
+            parent_session_id: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        let client = PtyClient::spawn(
+            "/bin/sh",
+            &["-c".to_string(), "exec sleep 5".to_string()],
+            &worktree,
+            5,
+            80,
+            100,
+        )
+        .expect("spawn pty");
+        let conn = rusqlite::Connection::open(&app.paths.sessions_db_path).expect("db");
+        conn.execute_batch("drop table agent_sessions")
+            .expect("drop sessions table");
+        app.pending_starting_macro = Some(PendingStartingMacro {
+            macro_name: "Plan".to_string(),
+            payload: b"run the planning skill\r".to_vec(),
+            submit: true,
+            focus_on_ready: false,
+        });
+        app.create_agent_in_flight = true;
+        let request = app.agent_launch_request(
+            session,
+            false,
+            AgentLaunchKind::Create {
+                status_message: "Created starting agent".to_string(),
+                repo_path: app.projects[0].path.clone(),
+                owns_worktree: false,
+                startup_result: None,
+                request_id: None,
+                focus_on_ready: false,
+                handoff_prompt: None,
+                project_added: false,
+                delegation_id: None,
+            },
+        );
+        app.worker_tx
+            .send(WorkerEvent::AgentLaunchReady(Box::new(
+                crate::app::AgentLaunchReadyData {
+                    request,
+                    client,
+                    previous_provider_session_ids: Default::default(),
+                },
+            )))
+            .expect("send launch ready");
+        app.drain_events();
+
+        assert!(app.pending_starting_macro.is_none());
+        assert!(app.pending_macro_sends.is_empty());
+        assert!(
+            app.status
+                .message()
+                .contains("Could not run macro \"Plan\"")
+                && app.status.message().contains("could not be saved"),
+            "status should surface the macro persistence failure; got: {}",
+            app.status.message()
+        );
+    }
+
+    #[test]
     fn macro_editor_cycles_target_to_starting_point() {
         let mut app = test_app(default_bindings());
         app.open_edit_macros();

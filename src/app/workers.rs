@@ -1847,6 +1847,11 @@ impl App {
                             session.branch_name
                         ),
                     );
+                } else if let Some(pending) = self.pending_starting_macro.take() {
+                    self.set_error(format!(
+                        "Could not run macro \"{}\": Starting Point agent \"{}\" was created but could not be saved: {err}",
+                        pending.macro_name, session.branch_name
+                    ));
                 } else {
                     self.set_error(format!("Failed to persist session: {err}"));
                 }
