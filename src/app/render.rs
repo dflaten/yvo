@@ -7682,6 +7682,7 @@ impl App {
                         (MacroSurface::Agent, "Agent"),
                         (MacroSurface::Terminal, "Terminal"),
                         (MacroSurface::Both, "Active pane"),
+                        (MacroSurface::Starting, "Starting Point"),
                     ];
                     let mut radio_spans: Vec<Span> = vec![Span::styled(
                         " Target:   ",
@@ -7802,6 +7803,7 @@ impl App {
                         MacroSurface::Agent => "agent",
                         MacroSurface::Terminal => "terminal",
                         MacroSurface::Both => "active pane",
+                        MacroSurface::Starting => "Starting Point",
                     };
                     Paragraph::new(Line::from(Span::styled(
                         format!(" Text for the {surface_desc} macro:"),
@@ -9336,7 +9338,7 @@ fn pad_to_display_width(text: &str, width: usize) -> String {
     format!("{clipped}{}", " ".repeat(padding))
 }
 
-/// Width of the longest macro surface label (`terminal`).
+/// Width of the longest macro surface label (`terminal`, `starting`).
 const MACRO_TARGET_LABEL_WIDTH: usize = 8;
 /// Blank columns between the target column and the description. The extra
 /// space keeps the optional submit marker (`⏎`) from crowding the description.
@@ -10409,6 +10411,7 @@ mod tests {
             MacroSurface::Agent,
             MacroSurface::Terminal,
             MacroSurface::Both,
+            MacroSurface::Starting,
         ] {
             for submit in [false, true] {
                 let cell = macro_target_cell(surface, submit);

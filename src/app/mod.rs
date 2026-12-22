@@ -217,6 +217,8 @@ pub struct App {
     pub(crate) macro_deliveries: HashMap<String, MacroDelivery>,
     /// Macros waiting for an agent launch to finish before they can be sent.
     pub(crate) pending_macro_sends: Vec<PendingMacroSend>,
+    /// A macro waiting for the Starting Point agent it triggered to launch.
+    pub(crate) pending_starting_macro: Option<PendingStartingMacro>,
     pub(crate) sigwinch_flag: Arc<AtomicBool>,
     pub(crate) force_redraw: bool,
     pub(crate) welcome_tip_index: usize,
@@ -1317,6 +1319,14 @@ pub(crate) struct PendingMacroSend {
     pub(crate) ready_at: Option<Instant>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct PendingStartingMacro {
+    pub(crate) macro_name: String,
+    pub(crate) payload: Vec<u8>,
+    pub(crate) submit: bool,
+    pub(crate) focus_on_ready: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MacroDeliveryState {
     Queued,
@@ -2152,6 +2162,8 @@ pub(crate) enum CreateAgentRequest {
     Starting {
         project: Project,
         custom_name: Option<String>,
+        /// Whether to focus/select the new starting agent when it launches.
+        focus_on_ready: bool,
     },
     PullRequest {
         project: Project,
@@ -2744,6 +2756,7 @@ impl App {
             macro_bar: None,
             macro_deliveries: HashMap::new(),
             pending_macro_sends: Vec::new(),
+            pending_starting_macro: None,
             sigwinch_flag,
             force_redraw: false,
             welcome_tip_index: std::time::SystemTime::now()
@@ -3158,7 +3171,8 @@ impl App {
             Action::PasteSelectionToTerminal => self.selected_session().is_some(),
             Action::PasteSelectionToAgent => self.active_terminal_id.is_some(),
             Action::OpenMacroBar => {
-                self.selected_session().is_some() && !self.config.macros.entries.is_empty()
+                (self.selected_session().is_some() || self.has_starting_macros())
+                    && !self.config.macros.entries.is_empty()
             }
             Action::RebaseCurrentBranch => self.selected_session().is_some_and(|session| {
                 self.base_branch_updates.contains_key(&session.id)

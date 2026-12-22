@@ -61,6 +61,8 @@ pub enum MacroSurface {
     Agent,
     Terminal,
     Both,
+    /// Create a fresh Starting Point agent and send the macro text to it.
+    Starting,
 }
 
 impl MacroSurface {
@@ -70,22 +72,25 @@ impl MacroSurface {
             Self::Agent => "agent",
             Self::Terminal => "terminal",
             Self::Both => "active",
+            Self::Starting => "starting",
         }
     }
 
-    /// Cycle to the next variant: Agent -> Terminal -> Both -> Agent.
+    /// Cycle to the next variant: Agent -> Terminal -> Both -> Starting -> Agent.
     pub fn next(self) -> Self {
         match self {
             Self::Agent => Self::Terminal,
             Self::Terminal => Self::Both,
-            Self::Both => Self::Agent,
+            Self::Both => Self::Starting,
+            Self::Starting => Self::Agent,
         }
     }
 
-    /// Cycle to the previous variant: Agent -> Both -> Terminal -> Agent.
+    /// Cycle to the previous variant: Agent -> Starting -> Both -> Terminal -> Agent.
     pub fn prev(self) -> Self {
         match self {
-            Self::Agent => Self::Both,
+            Self::Agent => Self::Starting,
+            Self::Starting => Self::Both,
             Self::Both => Self::Terminal,
             Self::Terminal => Self::Agent,
         }
@@ -2477,6 +2482,7 @@ fn patch_macros(doc: &mut DocumentMut, macros: &MacrosConfig) {
             MacroSurface::Agent => "agent",
             MacroSurface::Terminal => "terminal",
             MacroSurface::Both => "both",
+            MacroSurface::Starting => "starting",
         };
         inline.insert(
             "surface",
@@ -2610,14 +2616,17 @@ fn render_macros_config(
     let _ = writeln!(
         out,
         "# Text macros: press {macro_key} to open the macro bar and select one to send.\n\
-         # Each macro runs in the agent or the companion terminal, and yvo creates\n\
-         # the target first when it is not already running. Each entry is a name\n\
-         # mapped to its text, an optional description, and a routing target.\n\
+         # Each macro runs in the agent, the companion terminal, or a new Starting\n\
+         # Point agent, and yvo creates the target first when it is not already\n\
+         # running. Each entry is a name mapped to its text, an optional\n\
+         # description, and a routing target.\n\
          # description = \"...\"  — optional one-line summary shown in the macro bar and\n\
          #                        editor so you can see what a macro does at a glance.\n\
          # surface = \"agent\"    — always send to the agent, launching it if needed.\n\
          # surface = \"terminal\" — always send to a companion terminal, opening one if needed.\n\
          # surface = \"both\"     — send to whichever pane is active when the macro runs.\n\
+         # surface = \"starting\" — create a new Starting Point agent named after the\n\
+         #                        macro and send the text to it.\n\
          # submit = true        — press Enter after sending so the text runs immediately.\n\
          #                        Omit or set false to leave the text unsubmitted.\n\
          # Newlines in text values are translated to Alt+Enter (ESC + CR) so\n\
@@ -2626,7 +2635,8 @@ fn render_macros_config(
     if macros.entries.is_empty() {
         out.push_str(
             "# \"Review\" = { text = \"review this code for bugs\", description = \"Review the current diff\", surface = \"agent\", submit = true }\n\
-             # \"Build\" = { text = \"cargo build --release\", description = \"Compile a release binary\", surface = \"terminal\" }\n",
+             # \"Build\" = { text = \"cargo build --release\", description = \"Compile a release binary\", surface = \"terminal\" }\n\
+             # \"Plan\" = { text = \"run the planning skill\", description = \"Start a Starting Point mission\", surface = \"starting\", submit = true }\n",
         );
     } else {
         out.push('\n');
@@ -2644,6 +2654,7 @@ fn render_macros_config(
                 MacroSurface::Agent => "agent",
                 MacroSurface::Terminal => "terminal",
                 MacroSurface::Both => "both",
+                MacroSurface::Starting => "starting",
             };
             let submit = if entry.submit { ", submit = true" } else { "" };
             let _ = writeln!(
@@ -5381,6 +5392,16 @@ strategy = "none"
     }
 
     #[test]
+    fn macros_config_entry_parses_starting_surface() {
+        let toml_str = r#"
+"Plan" = { text = "run the planning skill", surface = "starting", submit = true }
+"#;
+        let config: MacrosConfig = toml::from_str(toml_str).unwrap();
+        assert_eq!(config.entries["Plan"].surface, MacroSurface::Starting);
+        assert!(config.entries["Plan"].submit);
+    }
+
+    #[test]
     fn macros_config_preserves_declaration_order() {
         // Names are deliberately non-alphabetical to verify we get declaration
         // order (IndexMap) rather than sorted order (BTreeMap).
@@ -5451,12 +5472,14 @@ strategy = "none"
     fn macros_surface_next_cycles() {
         assert_eq!(MacroSurface::Agent.next(), MacroSurface::Terminal);
         assert_eq!(MacroSurface::Terminal.next(), MacroSurface::Both);
-        assert_eq!(MacroSurface::Both.next(), MacroSurface::Agent);
+        assert_eq!(MacroSurface::Both.next(), MacroSurface::Starting);
+        assert_eq!(MacroSurface::Starting.next(), MacroSurface::Agent);
     }
 
     #[test]
     fn macros_surface_prev_cycles() {
-        assert_eq!(MacroSurface::Agent.prev(), MacroSurface::Both);
+        assert_eq!(MacroSurface::Agent.prev(), MacroSurface::Starting);
+        assert_eq!(MacroSurface::Starting.prev(), MacroSurface::Both);
         assert_eq!(MacroSurface::Both.prev(), MacroSurface::Terminal);
         assert_eq!(MacroSurface::Terminal.prev(), MacroSurface::Agent);
     }
@@ -5493,6 +5516,7 @@ strategy = "none"
         assert_eq!(MacroSurface::Agent.short_label(), "agent");
         assert_eq!(MacroSurface::Terminal.short_label(), "terminal");
         assert_eq!(MacroSurface::Both.short_label(), "active");
+        assert_eq!(MacroSurface::Starting.short_label(), "starting");
     }
 
     #[test]
@@ -5555,6 +5579,19 @@ strategy = "none"
                 "\"Test\" = { text = \"foo bar\", surface = \"terminal\", submit = true }"
             )
         );
+        config.macros.entries.insert(
+            "Plan".to_string(),
+            MacroEntry {
+                text: "run the skill".to_string(),
+                description: String::new(),
+                surface: MacroSurface::Starting,
+                submit: true,
+            },
+        );
+        let rendered = render_config_default(&config);
+        assert!(rendered.contains(
+            "\"Plan\" = { text = \"run the skill\", surface = \"starting\", submit = true }"
+        ));
     }
 
     #[test]
