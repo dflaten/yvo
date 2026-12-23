@@ -2481,9 +2481,10 @@ mod tests {
 
         let group = add_group(&mut app);
         app.sessions[0].group_id = Some(group.id.clone());
-        let child = test_session("child-1", "project-1", "/tmp/worktree-child");
+        let mut child = test_session("child-1", "project-1", "/tmp/worktree-child");
+        child.group_id = Some(group.id.clone());
+        child.parent_session_id = Some("source-1".to_string());
         app.sessions.push(child);
-        app.sessions[1].group_id = Some(group.id.clone());
         let response = send_control(
             &mut app,
             ControlCommand::Related {
@@ -2491,8 +2492,10 @@ mod tests {
             },
         );
         assert!(response.ok);
+        assert_eq!(response.group_id.as_deref(), Some("group-1"));
         assert_eq!(response.related.len(), 2);
         assert!(response.related.iter().any(|agent| agent.is_origin));
+        assert!(response.related.iter().any(|agent| !agent.is_origin));
     }
 
     #[test]
@@ -3138,6 +3141,10 @@ mod tests {
                 .is_some_and(|p| p.ends_with("result.json"))
         );
         assert_eq!(app.status.tone(), StatusTone::Info);
+        let status = app.delegation_status_response(None, Some("child-1"), None);
+        assert!(status.ok);
+        assert_eq!(status.delegations.len(), 1);
+        assert_eq!(status.delegations[0].state, "completed");
 
         // Durable file contents win over the compact wire payload.
         let result_path = app.paths.root.join("delegations/d1/result.json");
@@ -3851,8 +3858,24 @@ mod tests {
             Some("build")
         );
         assert_eq!(
+            map.get("YVO_WORKTREE_PATH").map(String::as_str),
+            Some("/tmp/worktree-source")
+        );
+        assert_eq!(
+            map.get("YVO_PROJECT_ID").map(String::as_str),
+            Some("project-1")
+        );
+        assert_eq!(
+            map.get("YVO_PROJECT_PATH").map(String::as_str),
+            Some("/tmp/project")
+        );
+        assert_eq!(
             map.get("YVO_HOME").map(String::as_str),
             Some(app.paths.root.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            map.get("YVO_SOCKET").map(String::as_str),
+            Some(app.paths.control_socket_path.to_string_lossy().as_ref())
         );
         assert!(map.contains_key("YVO_BIN"));
         assert!(orchestrator_contract_prompt().contains("orchestrator"));

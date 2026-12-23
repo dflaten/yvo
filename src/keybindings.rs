@@ -3178,31 +3178,15 @@ mod tests {
     // ── normalize_key_string tests ──────────────────────────────────────
 
     #[test]
-    fn normalize_key_string_bare_uppercase() {
+    fn normalize_key_string_covers_bare_letters_modifiers_and_special_keys() {
         assert_eq!(normalize_key_string("P"), "shift-p");
         assert_eq!(normalize_key_string("G"), "shift-g");
         assert_eq!(normalize_key_string("A"), "shift-a");
-    }
-
-    #[test]
-    fn normalize_key_string_lowercase_unchanged() {
         assert_eq!(normalize_key_string("p"), "p");
         assert_eq!(normalize_key_string("j"), "j");
-    }
-
-    #[test]
-    fn normalize_key_string_modifier_combo_unchanged() {
         assert_eq!(normalize_key_string("ctrl-p"), "ctrl-p");
         assert_eq!(normalize_key_string("ctrl-shift-p"), "ctrl-shift-p");
-    }
-
-    #[test]
-    fn normalize_key_string_shift_letter_unchanged() {
         assert_eq!(normalize_key_string("shift-p"), "shift-p");
-    }
-
-    #[test]
-    fn normalize_key_string_special_keys_unchanged() {
         assert_eq!(normalize_key_string("enter"), "enter");
         assert_eq!(normalize_key_string("space"), "space");
         assert_eq!(normalize_key_string("tab"), "tab");

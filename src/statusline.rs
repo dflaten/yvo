@@ -75,14 +75,6 @@ mod tests {
     use super::{StatusLine, StatusTone};
 
     #[test]
-    fn warning_tone_keeps_message_plain() {
-        let mut status = StatusLine::new("ready");
-        status.warning("something changed");
-        assert_eq!(status.tone(), StatusTone::Warning);
-        // The warning colour carries the meaning — no "[warning]" prefix.
-        assert_eq!(status.text(), "something changed");
-    }
-    #[test]
     fn constructors_set_tone_message_and_text() {
         let status = StatusLine::new("ready");
         assert_eq!(status.tone(), StatusTone::Info);
@@ -96,6 +88,7 @@ mod tests {
         status.error("failed");
         assert_eq!(status.tone(), StatusTone::Error);
         assert_eq!(status.text(), "failed");
+        // The warning colour carries the meaning — no "[warning]" prefix.
         status.warning("careful");
         assert_eq!(status.tone(), StatusTone::Warning);
         assert_eq!(status.text(), "careful");

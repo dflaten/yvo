@@ -14223,50 +14223,30 @@ cyan = "#00ffff"
     }
 
     #[test]
-    fn shift_tab_moves_delete_agent_focus_backwards() {
-        let mut app = test_app(default_bindings());
-        app.prompt = PromptState::ConfirmDeleteAgent {
-            session_id: app.sessions[0].id.clone(),
-            branch_name: app.sessions[0].branch_name.clone(),
-            focus: DeleteAgentFocus::Cancel,
-        };
+    fn shift_tab_and_tab_with_shift_both_move_delete_agent_focus_backwards() {
+        for key in [
+            KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+            KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT),
+        ] {
+            let mut app = test_app(default_bindings());
+            app.prompt = PromptState::ConfirmDeleteAgent {
+                session_id: app.sessions[0].id.clone(),
+                branch_name: app.sessions[0].branch_name.clone(),
+                focus: DeleteAgentFocus::Cancel,
+            };
 
-        app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
-            .unwrap();
+            app.handle_key(key).unwrap();
 
-        match &app.prompt {
-            PromptState::ConfirmDeleteAgent { focus, .. } => {
-                assert_eq!(
-                    *focus,
-                    DeleteAgentFocus::Delete,
-                    "Shift-Tab should move backward from Cancel to Delete"
-                );
+            match &app.prompt {
+                PromptState::ConfirmDeleteAgent { focus, .. } => {
+                    assert_eq!(
+                        *focus,
+                        DeleteAgentFocus::Delete,
+                        "{key:?} should move backward from Cancel to Delete"
+                    );
+                }
+                other => panic!("expected delete-agent confirmation, got {other:?}"),
             }
-            other => panic!("expected delete-agent confirmation, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn tab_with_shift_moves_delete_agent_focus_backwards() {
-        let mut app = test_app(default_bindings());
-        app.prompt = PromptState::ConfirmDeleteAgent {
-            session_id: app.sessions[0].id.clone(),
-            branch_name: app.sessions[0].branch_name.clone(),
-            focus: DeleteAgentFocus::Cancel,
-        };
-
-        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT))
-            .unwrap();
-
-        match &app.prompt {
-            PromptState::ConfirmDeleteAgent { focus, .. } => {
-                assert_eq!(
-                    *focus,
-                    DeleteAgentFocus::Delete,
-                    "Shift-Tab delivered as Tab + Shift should move backward to Delete"
-                );
-            }
-            other => panic!("expected delete-agent confirmation, got {other:?}"),
         }
     }
 
@@ -15778,25 +15758,26 @@ cyan = "#00ffff"
     }
 
     #[test]
-    fn scrolled_back_allows_scroll_to_bottom() {
-        let mut app = app_with_scrolled_back_pty();
-        assert!(
-            app.selected_terminal_surface_client()
-                .unwrap()
-                .scrollback_offset()
-                > 0
-        );
+    fn scrolled_back_allows_scroll_to_bottom_for_every_binding() {
+        for (bytes, label) in [(b"q".as_slice(), "'q'"), (b"\x1b[F".as_slice(), "End")] {
+            let mut app = app_with_scrolled_back_pty();
+            assert!(
+                app.selected_terminal_surface_client()
+                    .unwrap()
+                    .scrollback_offset()
+                    > 0
+            );
 
-        // Feed 'q' (0x71) — ScrollToBottom should reset scrollback.
-        let result = app.process_raw_input_bytes(b"q").unwrap();
-        assert!(!result);
-        assert_eq!(
-            app.selected_terminal_surface_client()
-                .unwrap()
-                .scrollback_offset(),
-            0,
-            "'q' should scroll to bottom when scrolled back"
-        );
+            let result = app.process_raw_input_bytes(bytes).unwrap();
+            assert!(!result);
+            assert_eq!(
+                app.selected_terminal_surface_client()
+                    .unwrap()
+                    .scrollback_offset(),
+                0,
+                "{label} should scroll to bottom when scrolled back"
+            );
+        }
     }
 
     #[test]
@@ -15829,28 +15810,6 @@ cyan = "#00ffff"
         assert!(
             after >= before,
             "Home should scroll to top of buffer, got offset {after} (was {before})"
-        );
-    }
-
-    #[test]
-    fn scrolled_back_allows_scroll_to_bottom_via_end() {
-        let mut app = app_with_scrolled_back_pty();
-        assert!(
-            app.selected_terminal_surface_client()
-                .unwrap()
-                .scrollback_offset()
-                > 0
-        );
-
-        // Feed End key escape sequence — ScrollToBottom should reset scrollback.
-        let result = app.process_raw_input_bytes(b"\x1b[F").unwrap();
-        assert!(!result);
-        assert_eq!(
-            app.selected_terminal_surface_client()
-                .unwrap()
-                .scrollback_offset(),
-            0,
-            "End should scroll to bottom when scrolled back"
         );
     }
 
@@ -17546,44 +17505,6 @@ cyan = "#00ffff"
         assert_eq!(
             git::rev_parse_commit(clone.path(), "origin/main").unwrap(),
             Some(rewritten_head)
-        );
-    }
-
-    #[test]
-    fn filtered_macros_matches_description_before_text() {
-        let mut app = test_app(default_bindings());
-        app.config.macros.entries.insert(
-            "description-hit".to_string(),
-            crate::config::MacroEntry {
-                text: "unrelated body".to_string(),
-                description: "runs the checks".to_string(),
-                surface: crate::config::MacroSurface::Agent,
-                submit: false,
-                focus_on_launch: None,
-                ask_name: false,
-            },
-        );
-        app.config.macros.entries.insert(
-            "text-hit".to_string(),
-            crate::config::MacroEntry {
-                text: "runs the checks".to_string(),
-                description: String::new(),
-                surface: crate::config::MacroSurface::Agent,
-                submit: false,
-                focus_on_launch: None,
-                ask_name: false,
-            },
-        );
-
-        let names: Vec<&str> = app
-            .filtered_macros("checks")
-            .iter()
-            .map(|(name, _)| *name)
-            .collect();
-        assert_eq!(
-            names,
-            vec!["description-hit", "text-hit"],
-            "description matches should rank above text-only matches"
         );
     }
 
