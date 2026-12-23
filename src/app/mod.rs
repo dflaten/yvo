@@ -3185,10 +3185,7 @@ impl App {
             | Action::ClearStackParent => self.selected_pr_section_row().is_some(),
             Action::PasteSelectionToTerminal => self.selected_session().is_some(),
             Action::PasteSelectionToAgent => self.active_terminal_id.is_some(),
-            Action::OpenMacroBar => {
-                (self.selected_session().is_some() || self.has_starting_macros())
-                    && !self.config.macros.entries.is_empty()
-            }
+            Action::OpenMacroBar => !self.config.macros.entries.is_empty(),
             Action::RebaseCurrentBranch => self.selected_session().is_some_and(|session| {
                 self.base_branch_updates.contains_key(&session.id)
                     && !self.force_pushes_in_flight.contains(&session.id)

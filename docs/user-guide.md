@@ -122,7 +122,9 @@ If the command fails, yvo still creates the agent. The failure shows in the stat
 
 ## Macros
 
-Tired of typing the same prompt over and over? Turn it into a macro. Macros are reusable text snippets you trigger from a quick-select bar. Every macro is listed from either pane; its target decides where it runs. Run a terminal macro from the agent pane, or an agent macro from the terminal pane. If the target isn't running, yvo launches it first, then runs the macro in the background and shows a session badge plus a status hint with the key to view the result.
+Tired of typing the same prompt over and over? Turn it into a macro. Macros are reusable text snippets you trigger from a quick-select bar. The macro bar opens from any pane, even before a session is selected; each macro's target decides where it runs. Run a terminal macro from the agent pane, or an agent macro from the terminal pane. If the target isn't running, yvo launches it first, then runs the macro in the background and shows a session badge plus a status hint with the key to view the result.
+
+Macros that need context you don't currently have are shown dimmed with the reason in the macro bar. Agent, terminal, and active-pane macros need a selected agent session; Starting Point macros can always run because they create their own agent.
 
 ```toml
 [macros]
