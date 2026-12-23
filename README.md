@@ -32,7 +32,6 @@ yvo is a renamed personal fork of [patrickdappollonio/dux](https://github.com/pa
 - [Delegated Worktrees](#delegated-worktrees)
 - [Documentation](#documentation)
 - [Install](#install)
-- [Upgrading From dux](#upgrading-from-dux)
 - [Prerequisites](#prerequisites)
 - [Development Setup](#development-setup)
 
@@ -47,7 +46,7 @@ yvo is a renamed personal fork of [patrickdappollonio/dux](https://github.com/pa
 | 🤖 | Providers | Any CLI through a PTY; Claude, Codex, and OpenCode by default |
 | 🧰 | Workflow | Companion terminals, macros, queued diff comments, AI commit messages, and worktree PR tracking with stacked-PR detection |
 | 🎨 | Configuration | Fully commented config, rebindable keys, and a theme engine |
-| 🧪 | Validation | `cargo fmt`, Clippy, unit tests, and PTY integration tests |
+| 🧪 | Validation | `cargo fmt`, Clippy, unit tests, and CLI integration tests |
 
 ## Status
 
@@ -73,7 +72,7 @@ Recent fork additions include:
 An agent running inside yvo can delegate work to a child agent:
 
 ```bash
-"$YVO_BIN" agent delegate \
+"${YVO_BIN:-yvo}" agent delegate \
   --repo /path/to/other-repo \
   --name fix-api-contract \
   --title "Fix the API contract" \
@@ -119,11 +118,11 @@ Use `--mode build` on `yvo agent delegate` to select it explicitly, or
 **Orchestrator** option is a coordinator: it should not edit its own worktree,
 and the sidebar labels its multi-repository mission with the branch name rather
 than the source project (starting missions keep their title). Starting agents are
-always orchestrators, so the Starting Point create prompt has no role choice. The child reports
-back with:
+always orchestrators, so the Starting Point create prompt has no role choice. The
+child reports back with:
 
 ```bash
-"$YVO_BIN" agent finish --status success --summary-file - <<'YVO'
+"${YVO_BIN:-yvo}" agent finish --status success --summary-file - <<'YVO'
 What changed, how it was verified, and anything the parent must know.
 YVO
 ```
@@ -132,16 +131,16 @@ The parent can then inspect the tree and result, wait for completion, or ask for
 another iteration:
 
 ```bash
-"$YVO_BIN" agent status --json
-"$YVO_BIN" agent wait --all --timeout 100 --json
-"$YVO_BIN" agent result --delegation <id> --json
-"$YVO_BIN" agent followup --delegation <id> --text-file -
+"${YVO_BIN:-yvo}" agent status --json
+"${YVO_BIN:-yvo}" agent wait --all --timeout 100 --json
+"${YVO_BIN:-yvo}" agent result --delegation <id> --json
+"${YVO_BIN:-yvo}" agent followup --delegation <id> --text-file -
 ```
 
 A `wait` timeout exits with code 2 and is not a failure; call it again to keep
-polling. `blocked` children exit 4 and need a follow-up answer. `cancel` keeps
-the worktree; `retry` is for failed launches; `integrate` merges a completed
-same-repo child into its parent. The command palette also exposes
+polling. A blocked child makes `wait` exit 4 and needs a follow-up answer.
+`cancel` keeps the worktree; `retry` is for failed launches; `integrate` merges
+a completed same-repo child into its parent. The command palette also exposes
 `cancel-delegation` and `integrate-delegation` for the selected child.
 
 The target repo can already be a yvo project, or yvo can register it
@@ -168,7 +167,8 @@ skills/yvo-split-out/SKILL.md    # one cross-repo child
 skills/yvo-orchestrate/SKILL.md  # fan out, wait, follow up, integrate
 ```
 
-Copy them into the global skill directory of the agent you use. For example:
+Copy them into the global skill directory of the agent you use. Here is an
+OpenCode example:
 
 ```bash
 mkdir -p ~/.config/opencode/skills/yvo-split-out
@@ -208,78 +208,6 @@ yvo
 
 On first launch, yvo creates a fully commented config file. That file is the documentation for every setting.
 
-## Upgrading From dux
-
-These steps apply to any machine that already has dux installed from source. They assume the GitHub repository has been renamed to `dflaten/yvo`.
-
-1. **Close dux.** Quit the TUI and every dux-managed agent on that machine. The migration refuses to run while the old instance still holds its lock.
-2. **Update the checkout.**
-
-   ```bash
-   cd /path/to/your/dux/checkout
-   git remote set-url origin git@github.com:dflaten/yvo.git   # or the HTTPS URL
-   git fetch origin
-   git checkout main
-   git pull --ff-only
-   ```
-
-   If the checkout no longer exists, clone it fresh and continue from there:
-
-   ```bash
-   git clone https://github.com/dflaten/yvo.git
-   cd yvo
-   ```
-
-   Keep the existing directory name if your `config.toml` project path points at it. Renaming the directory means updating that project path too.
-
-3. **Install the new binary.**
-
-   ```bash
-   cargo install --path . --force --locked
-   # or: make install
-   ```
-
-   This installs `yvo`. The old `dux` binary remains on PATH until you remove it.
-
-4. **Back up the small state files, then migrate.** Run this from outside the old state directory:
-
-   ```bash
-   cp ~/.config/dux/config.toml ~/dux-config.backup.toml
-   cp ~/.config/dux/sessions.sqlite3 ~/dux-sessions.backup.sqlite3
-   cd ~
-   yvo config migrate
-   yvo config migrate --yes
-   ```
-
-   On macOS use `~/.dux` paths. If you use a custom `DUX_HOME`, keep it set while migrating (the command reads it as the source); set `YVO_HOME` only if you want a non-default destination.
-
-5. **Refresh skills.**
-
-   ```bash
-   rm -rf ~/.config/opencode/skills/dux-orchestrate ~/.config/opencode/skills/dux-split-out
-   cp -r skills/yvo-orchestrate skills/yvo-split-out ~/.config/opencode/skills/
-   ```
-
-   Adjust the destination for your agent (Claude Code, Codex, OpenCode, etc.).
-
-6. **Update scripts and environment.** Replace `dux` with `yvo`, and replace `DUX_HOME`, `DUX_SOCKET`, `DUX_BIN`, `DUX_SESSION_ID`, and any other `DUX_*` variables with their `YVO_*` equivalents. Custom themes that define `dux.*` tokens need those tokens renamed to `yvo.*`; the migration handles `theme = "dux_dark"`.
-
-7. **Verify and clean up.**
-
-   ```bash
-   yvo --version
-   yvo config path
-   yvo
-   command -v dux
-   rm ~/.cargo/bin/dux   # remove the path shown by `command -v dux`
-   ```
-
-   Check that your sessions and worktrees are listed, and that `git worktree list` in each project points at the new location.
-
-### What the migration changes
-
-The migration moves the state directory, renames `dux.log`/`dux.lock`/`dux.sock`, rewrites stored session/project/delegation paths and config project paths that moved, updates the theme and log settings, and runs `git worktree repair` for every moved worktree, including archived branches. It refuses to start the TUI if legacy data is waiting, so a fresh workspace cannot be created beside the old one.
-
 ## Prerequisites
 
 - **`git`** — yvo is built around git worktrees, so git is non-negotiable.
@@ -288,13 +216,8 @@ The migration moves the state directory, renames `dux.log`/`dux.lock`/`dux.sock`
 
 ## Development Setup
 
-Recommended local tools:
-
-- Stable Rust toolchain with Cargo
-- `git`
-- Optional: `gh` for PR tracking
-
-Common commands:
+From the repository root, use the same tools listed under
+[Prerequisites](#prerequisites). Common commands:
 
 ```bash
 cargo build
