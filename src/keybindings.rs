@@ -543,7 +543,6 @@ impl Action {
             Action::NewAgentFromPr | Action::NewStartingAgent => None,
             Action::PromoteStartingPoint | Action::AttachStartingPoint => None,
             Action::ExitInteractive
-            | Action::OpenMacroBar
             | Action::PasteSelectionToTerminal
             | Action::PasteSelectionToAgent
             | Action::OpenCurrentPullRequest
@@ -581,6 +580,7 @@ impl Action {
             | Action::ToggleGitPane
             | Action::RemoveGitPane
             | Action::RebaseCurrentBranch
+            | Action::OpenMacroBar
             | Action::ToggleHelp
             | Action::ForceRedraw
             | Action::Quit
@@ -1164,20 +1164,6 @@ pub const BINDING_DEFS: &[BindingDef] = &[
         palette: None,
     },
     BindingDef {
-        action: Action::OpenMacroBar,
-        default_keys: &[key!(ctrl - '\\')],
-        scopes: &[BindingScope::Interactive, BindingScope::Center],
-        help: Some(HelpEntry {
-            section: "Agent pane",
-            description: "Open the macro bar to run a macro in the agent, companion terminal, or a new Starting Point agent",
-        }),
-        hint_contexts: &[],
-        palette: Some(PaletteEntry {
-            name: "open-macro-bar",
-            description: "Open the macro bar to run a macro",
-        }),
-    },
-    BindingDef {
         action: Action::PasteSelectionToTerminal,
         default_keys: &[key!(ctrl - e)],
         scopes: &[BindingScope::Interactive, BindingScope::Center],
@@ -1590,6 +1576,20 @@ pub const BINDING_DEFS: &[BindingDef] = &[
             (HintContext::PullRequests, "Palette"),
         ],
         palette: None,
+    },
+    BindingDef {
+        action: Action::OpenMacroBar,
+        default_keys: &[key!(ctrl - '\\')],
+        scopes: &[BindingScope::Global, BindingScope::Interactive],
+        help: Some(HelpEntry {
+            section: "Global",
+            description: "Open the macro bar to run a macro in the agent, companion terminal, or a new Starting Point agent",
+        }),
+        hint_contexts: &[],
+        palette: Some(PaletteEntry {
+            name: "open-macro-bar",
+            description: "Open the macro bar to run a macro",
+        }),
     },
     BindingDef {
         action: Action::ToggleResizeMode,
@@ -2717,10 +2717,10 @@ mod tests {
             Some(Action::RebaseCurrentBranch)
         );
         assert_eq!(
-            bindings.lookup(&ctrl('\\'), BindingScope::Center),
+            bindings.lookup(&ctrl('\\'), BindingScope::Global),
             Some(Action::OpenMacroBar)
         );
-        assert_eq!(bindings.lookup(&ctrl('\\'), BindingScope::Global), None);
+        assert_eq!(bindings.lookup(&ctrl('\\'), BindingScope::Center), None);
         assert_eq!(
             bindings.lookup(&plain('p'), BindingScope::Center),
             Some(Action::OpenCurrentPullRequest)

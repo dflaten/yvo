@@ -786,6 +786,7 @@ impl App {
                 Action::RebaseCurrentBranch => {
                     self.rebase_selected_session_onto_base();
                 }
+                Action::OpenMacroBar => self.open_macro_bar()?,
                 Action::FocusNext => {
                     let has_staged = !self.staged_files.is_empty();
                     let has_prs = self.pr_section_visible();
@@ -1160,7 +1161,6 @@ impl App {
                 Action::SendDiffComments if in_diff => self.send_queued_diff_comments(),
                 Action::FocusAgent if !in_diff => self.activate_center_agent()?,
                 Action::ExitInteractive if !in_diff => self.activate_center_agent()?,
-                Action::OpenMacroBar => self.open_macro_bar()?,
                 Action::ShowTerminal if !in_diff => self.show_or_open_first_terminal()?,
                 Action::PasteSelectionToTerminal if !in_diff => {
                     self.paste_selection_to_opposite_surface()?
@@ -17887,12 +17887,8 @@ cyan = "#00ffff"
     }
 
     #[test]
-    fn macro_bar_binding_is_scoped_to_the_center_pane() {
-        for (focus, should_open) in [
-            (FocusPane::Left, false),
-            (FocusPane::Center, true),
-            (FocusPane::Files, false),
-        ] {
+    fn macro_bar_binding_opens_from_any_pane() {
+        for focus in [FocusPane::Left, FocusPane::Center, FocusPane::Files] {
             let mut app = test_app(default_bindings());
             app.focus = focus;
             app.input_target = InputTarget::None;
@@ -17911,10 +17907,9 @@ cyan = "#00ffff"
             app.handle_key(KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL))
                 .expect("handle macro shortcut");
 
-            assert_eq!(
+            assert!(
                 app.macro_bar.is_some(),
-                should_open,
-                "macro bar open state for {focus:?} focus"
+                "macro bar should open from {focus:?} focus"
             );
         }
     }
