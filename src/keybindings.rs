@@ -1164,20 +1164,6 @@ pub const BINDING_DEFS: &[BindingDef] = &[
         palette: None,
     },
     BindingDef {
-        action: Action::OpenMacroBar,
-        default_keys: &[key!(ctrl - '\\')],
-        scopes: &[BindingScope::Global, BindingScope::Interactive],
-        help: Some(HelpEntry {
-            section: "Global",
-            description: "Open the macro bar to run a macro in the agent, companion terminal, or a new Starting Point agent",
-        }),
-        hint_contexts: &[],
-        palette: Some(PaletteEntry {
-            name: "open-macro-bar",
-            description: "Open the macro bar to run a macro",
-        }),
-    },
-    BindingDef {
         action: Action::PasteSelectionToTerminal,
         default_keys: &[key!(ctrl - e)],
         scopes: &[BindingScope::Interactive, BindingScope::Center],
@@ -1590,6 +1576,20 @@ pub const BINDING_DEFS: &[BindingDef] = &[
             (HintContext::PullRequests, "Palette"),
         ],
         palette: None,
+    },
+    BindingDef {
+        action: Action::OpenMacroBar,
+        default_keys: &[key!(ctrl - '\\')],
+        scopes: &[BindingScope::Global, BindingScope::Interactive],
+        help: Some(HelpEntry {
+            section: "Global",
+            description: "Open the macro bar to run a macro in the agent, companion terminal, or a new Starting Point agent",
+        }),
+        hint_contexts: &[],
+        palette: Some(PaletteEntry {
+            name: "open-macro-bar",
+            description: "Open the macro bar to run a macro",
+        }),
     },
     BindingDef {
         action: Action::ToggleResizeMode,
