@@ -163,7 +163,7 @@ changes to refresh it.
 Yvo ships optional skills that teach agents how and when to delegate work:
 
 ```text
-skills/yvo-split-out/SKILL.md    # one cross-repo child
+skills/yvo-split-out/SKILL.md    # one same-repo or cross-repo child
 skills/yvo-orchestrate/SKILL.md  # fan out, wait, follow up, integrate
 ```
 
