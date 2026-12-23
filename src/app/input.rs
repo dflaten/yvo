@@ -2583,15 +2583,23 @@ impl App {
         let session_id = session.id.clone();
         let branch_name = session.branch_name.clone();
         let worktree = PathBuf::from(&session.worktree_path);
-        let configured_base_ref = self.diff_base_ref_for_session(session);
+        let configured_base = self.configured_base_ref_for_session(session);
 
-        let Some(update) = self.base_branch_updates.get(&session_id) else {
+        let Some(change_base) = self.change_bases.get(&session_id) else {
             self.set_info(format!(
-                "\"{branch_name}\" is not behind {configured_base_ref}; there is nothing to rebase."
+                "\"{branch_name}\" is not behind {}; there is nothing to rebase.",
+                base_label_for_ref(&configured_base)
             ));
             return;
         };
-        let base_ref = update.base_ref.clone();
+        if change_base.upstream_ahead == 0 {
+            self.set_info(format!(
+                "\"{branch_name}\" is not behind {}; there is nothing to rebase.",
+                change_base.upstream_ref
+            ));
+            return;
+        }
+        let base_ref = change_base.upstream_ref.clone();
 
         if self.force_pushes_in_flight.contains(&session_id) {
             self.set_warning(format!(
@@ -8541,18 +8549,18 @@ mod tests {
         startup_command_log_visual_lines,
     };
     use crate::app::{
-        AgentLaunchKind, App, BaseBranchUpdate, BranchWarningKind, CenterMode,
-        ConfigReloadFailedFocus, ConfirmKillRunningPrompt, ConfirmNonDefaultBranchFocus,
-        CreateAgentBranchInspection, CreateAgentRequest, DeleteAgentFocus, DiffSelectionState,
-        FocusPane, FullscreenOverlay, InputTarget, KillRunningAction, KillRunningFocus,
-        KillRunningFooterAction, KillRunningPrompt, KillableRuntime, KillableRuntimeKind, LeftItem,
-        LeftSection, MacroBarState, MacroDeliveryState, MacroEditStage, MacroEditState,
-        MouseClickTarget, MouseLayoutState, NameNewAgentFocus, NonDefaultBranchAction,
-        OverlayCheckbox, OverlayCheckboxId, OverlayMouseLayout, PendingMacroSend,
-        PendingStartingMacro, PickProjectWorktreePrompt, ProcessInfo, ProjectWorktreeEntry,
-        PromptState, PullTarget, PushOutcome, QueuedDiffComment, ResolvedPullRequest,
-        ResourceStats, RightSection, RuntimeTargetId, StartupCommandLogPrompt, TermGridPos,
-        TerminalSelection, TextInput, WatchedWorktree, WorkerEvent, WorktreeCleanupCandidate,
+        AgentLaunchKind, App, BranchWarningKind, CenterMode, ConfigReloadFailedFocus,
+        ConfirmKillRunningPrompt, ConfirmNonDefaultBranchFocus, CreateAgentBranchInspection,
+        CreateAgentRequest, DeleteAgentFocus, DiffSelectionState, FocusPane, FullscreenOverlay,
+        InputTarget, KillRunningAction, KillRunningFocus, KillRunningFooterAction,
+        KillRunningPrompt, KillableRuntime, KillableRuntimeKind, LeftItem, LeftSection,
+        MacroBarState, MacroDeliveryState, MacroEditStage, MacroEditState, MouseClickTarget,
+        MouseLayoutState, NameNewAgentFocus, NonDefaultBranchAction, OverlayCheckbox,
+        OverlayCheckboxId, OverlayMouseLayout, PendingMacroSend, PendingStartingMacro,
+        PickProjectWorktreePrompt, ProcessInfo, ProjectWorktreeEntry, PromptState, PullTarget,
+        PushOutcome, QueuedDiffComment, ResolvedPullRequest, ResourceStats, RightSection,
+        RuntimeTargetId, StartupCommandLogPrompt, TermGridPos, TerminalSelection, TextInput,
+        WatchedWorktree, WorkerEvent, WorktreeCleanupCandidate,
     };
     use crate::clipboard::Clipboard;
     use crate::config::{Config, ProjectConfig};
@@ -9143,6 +9151,14 @@ not_a_real_action = ["x"]
             .expect("git commit");
 
         std::fs::write(&file_path, updated).expect("write updated");
+    }
+
+    fn test_change_base_at_head(app: &App) -> crate::app::BranchChangeBase {
+        let mut change_base = crate::app::test_support::test_change_base(0);
+        change_base.fork_commit =
+            crate::git::head_commit(std::path::Path::new(&app.sessions[0].worktree_path))
+                .expect("head commit");
+        change_base
     }
 
     #[test]
@@ -11249,6 +11265,8 @@ not_a_real_action = ["x"]
             binary: false,
             branch_only: false,
         }];
+        app.change_bases
+            .insert(app.sessions[0].id.clone(), test_change_base_at_head(&app));
         app.selected_left = 1;
         app.focus = FocusPane::Files;
         app.right_section = RightSection::Unstaged;
@@ -11556,6 +11574,8 @@ not_a_real_action = ["x"]
             binary: false,
             branch_only: false,
         }];
+        app.change_bases
+            .insert(app.sessions[0].id.clone(), test_change_base_at_head(&app));
         app.selected_left = 1;
         app.focus = FocusPane::Files;
         app.right_section = RightSection::Unstaged;
@@ -11588,6 +11608,8 @@ not_a_real_action = ["x"]
             binary: false,
             branch_only: false,
         }];
+        app.change_bases
+            .insert(app.sessions[0].id.clone(), test_change_base_at_head(&app));
         app.selected_left = 1;
 
         // Focus starts on the center pane (agent output), NOT on Files.
@@ -17124,10 +17146,7 @@ cyan = "#00ffff"
                 watched: stale,
                 quiet: false,
                 staged: Vec::new(),
-                base_update: Some(BaseBranchUpdate {
-                    base_ref: "main".to_string(),
-                    commits: 2,
-                }),
+                change_base: crate::app::test_support::test_change_base(2),
                 unstaged: vec![ChangedFile {
                     path: "stale.txt".to_string(),
                     status: "M".to_string(),
@@ -17141,17 +17160,14 @@ cyan = "#00ffff"
         app.drain_events();
 
         assert_eq!(app.unstaged_files[0].path, "existing.txt");
-        assert!(app.base_branch_updates.is_empty());
+        assert!(app.change_bases.is_empty());
 
         app.worker_tx
             .send(WorkerEvent::ChangedFilesReady {
                 watched: current.clone(),
                 quiet: false,
                 staged: Vec::new(),
-                base_update: Some(BaseBranchUpdate {
-                    base_ref: "main".to_string(),
-                    commits: 1,
-                }),
+                change_base: crate::app::test_support::test_change_base(1),
                 unstaged: vec![ChangedFile {
                     path: "current.txt".to_string(),
                     status: "M".to_string(),
@@ -17165,7 +17181,7 @@ cyan = "#00ffff"
         app.drain_events();
 
         assert_eq!(app.unstaged_files[0].path, "current.txt");
-        assert_eq!(app.base_branch_updates["session-1"].commits, 1);
+        assert_eq!(app.change_bases["session-1"].upstream_ahead, 1);
 
         let upgraded = WatchedWorktree {
             base_ref: "origin/main".to_string(),
@@ -17177,10 +17193,7 @@ cyan = "#00ffff"
                 watched: current,
                 quiet: false,
                 staged: Vec::new(),
-                base_update: Some(BaseBranchUpdate {
-                    base_ref: "main".to_string(),
-                    commits: 3,
-                }),
+                change_base: crate::app::test_support::test_change_base(3),
                 unstaged: vec![ChangedFile {
                     path: "old-base.txt".to_string(),
                     status: "M".to_string(),
@@ -17197,23 +17210,85 @@ cyan = "#00ffff"
             app.unstaged_files[0].path, "current.txt",
             "old base-ref results must not overwrite the current file list"
         );
-        assert_eq!(app.base_branch_updates["session-1"].commits, 1);
+        assert_eq!(app.change_bases["session-1"].upstream_ahead, 1);
     }
 
     #[test]
-    fn diff_base_ref_prefers_remote_tracking_ref_when_available() {
+    fn change_base_tracks_fork_point_and_upstream_ahead_and_refreshes_after_rebase() {
         let mut app = test_app(default_bindings());
-        let repo_path = PathBuf::from(&app.projects[0].path);
-        set_remote_default(&repo_path, "main");
-        app.sessions[0].worktree_path = repo_path.to_string_lossy().to_string();
+        let root = PathBuf::from(&app.projects[0].path);
+        std::fs::write(root.join("base.txt"), "base\n").unwrap();
+        run_git(&root, &["add", "base.txt"]);
+        run_git(&root, &["commit", "-m", "base file"]);
+        set_remote_default(&root, "main");
+        let fork = String::from_utf8(
+            Command::new("git")
+                .args(["-C", &app.projects[0].path, "rev-parse", "HEAD"])
+                .output()
+                .expect("rev-parse")
+                .stdout,
+        )
+        .expect("utf8")
+        .trim()
+        .to_string();
+
+        let wt_parent = tempdir().expect("worktree parent");
+        let wt = wt_parent.path().join("feature");
+        let wt_arg = wt.to_string_lossy().to_string();
+        run_git(
+            &root,
+            &["worktree", "add", "-b", "feature", wt_arg.as_str()],
+        );
+        std::fs::write(root.join("upstream.txt"), "upstream\n").unwrap();
+        run_git(&root, &["add", "upstream.txt"]);
+        run_git(&root, &["commit", "-m", "upstream change"]);
+        run_git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let upstream_tip = String::from_utf8(
+            Command::new("git")
+                .args(["-C", &app.projects[0].path, "rev-parse", "HEAD"])
+                .output()
+                .expect("rev-parse")
+                .stdout,
+        )
+        .expect("utf8")
+        .trim()
+        .to_string();
+        std::fs::write(wt.join("branch.txt"), "branch\n").unwrap();
+        run_git(&wt, &["add", "branch.txt"]);
+        run_git(&wt, &["commit", "-m", "branch change"]);
+        app.sessions[0].worktree_path = wt.to_string_lossy().to_string();
 
         assert_eq!(
             app.configured_base_ref_for_session(&app.sessions[0]),
             "main"
         );
+        let (change_base, _staged, unstaged) =
+            crate::app::branch_changes_for_watched(&wt, "main", "main")
+                .expect("resolve branch changes");
+        assert_eq!(change_base.base_label, "main");
+        assert_eq!(change_base.upstream_ref, "origin/main");
+        assert_eq!(change_base.fork_commit, fork);
+        assert_eq!(change_base.upstream_ahead, 1);
         assert_eq!(
-            app.diff_base_ref_for_session(&app.sessions[0]),
-            "origin/main"
+            unstaged
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["branch.txt"]
+        );
+
+        crate::git::rebase_onto(&wt, "main").expect("rebase");
+        let (change_base, _staged, unstaged) =
+            crate::app::branch_changes_for_watched(&wt, "main", "main")
+                .expect("resolve branch changes after rebase");
+        assert_eq!(change_base.fork_commit, upstream_tip);
+        assert_eq!(change_base.upstream_ahead, 0);
+        assert_eq!(
+            unstaged
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["branch.txt"]
         );
     }
 
@@ -17232,12 +17307,9 @@ cyan = "#00ffff"
         assert!(app.rebases_in_flight.is_empty());
         assert!(app.status.text().contains("there is nothing to rebase"));
 
-        app.base_branch_updates.insert(
+        app.change_bases.insert(
             "session-1".to_string(),
-            BaseBranchUpdate {
-                base_ref: "main".to_string(),
-                commits: 1,
-            },
+            crate::app::test_support::test_change_base(1),
         );
 
         assert!(

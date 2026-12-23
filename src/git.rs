@@ -613,6 +613,29 @@ pub fn force_push_with_lease(
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
+pub fn merge_base(repo_path: &Path, left_ref: &str, right_ref: &str) -> Result<Option<String>> {
+    let output = Command::new("git")
+        .args([
+            "-C",
+            repo_path.to_string_lossy().as_ref(),
+            "merge-base",
+            left_ref,
+            right_ref,
+        ])
+        .output()?;
+    if output.status.success() {
+        let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        return Ok((!sha.is_empty()).then_some(sha));
+    }
+    if output.status.code() == Some(1) {
+        return Ok(None);
+    }
+    Err(anyhow!(
+        "git merge-base {left_ref} {right_ref} failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    ))
+}
+
 pub fn ahead_behind(repo_path: &Path, left_ref: &str, right_ref: &str) -> Result<(usize, usize)> {
     let range = format!("{left_ref}...{right_ref}");
     let output = Command::new("git")
@@ -2837,6 +2860,50 @@ mod tests {
         assert!(unstaged[0].is_branch_only());
         assert_eq!(unstaged[0].additions, 1);
         assert_eq!(unstaged[0].deletions, 1);
+    }
+
+    #[test]
+    fn changed_files_against_fork_point_excludes_upstream_only_changes() {
+        let repo = init_test_repo();
+        fs::write(repo.path().join("tracked.txt"), "base\n").unwrap();
+        commit_all(repo.path(), "add tracked");
+        let wt = add_worktree(repo.path(), "fork-point-diff");
+
+        fs::write(repo.path().join("upstream.txt"), "upstream\n").unwrap();
+        commit_all(repo.path(), "upstream change");
+        fs::write(wt.join("branch.txt"), "branch\n").unwrap();
+        commit_all(&wt, "branch change");
+
+        let fork = merge_base(&wt, "HEAD", "main")
+            .unwrap()
+            .expect("fork point");
+        let (_staged, unstaged) = changed_files_against_base(&wt, &fork).unwrap();
+        let paths = unstaged
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, vec!["branch.txt"]);
+
+        let (_staged, against_upstream_tip) = changed_files_against_base(&wt, "main").unwrap();
+        assert!(
+            against_upstream_tip
+                .iter()
+                .any(|file| file.path == "upstream.txt"),
+            "diffing against the upstream tip must pull upstream-only files into the list"
+        );
+
+        rebase_onto(&wt, "main").unwrap();
+        let rebased_fork = merge_base(&wt, "HEAD", "main")
+            .unwrap()
+            .expect("rebased fork point");
+        let (_staged, after_rebase) = changed_files_against_base(&wt, &rebased_fork).unwrap();
+        let paths = after_rebase
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, vec!["branch.txt"]);
+        let (ahead, behind) = ahead_behind(&wt, "HEAD", "main").unwrap();
+        assert_eq!((ahead, behind), (1, 0));
     }
 
     #[test]

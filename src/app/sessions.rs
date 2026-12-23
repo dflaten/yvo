@@ -3635,7 +3635,7 @@ impl App {
             return Ok(());
         };
         let worktree_path = session.worktree_path.clone();
-        let base_ref = self.diff_base_ref_for_session(session);
+        let base_ref = self.fork_commit_for_session(session)?;
         let rel_path = file.path.clone();
         let output = crate::diff::diff_file_against_ref(
             Path::new(&worktree_path),

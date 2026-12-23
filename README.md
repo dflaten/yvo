@@ -59,7 +59,7 @@ Recent fork additions include:
 - A searchable existing-worktree picker for creating or reconnecting agents.
 - Cleanup for inactive managed worktrees and unreferenced starting folders.
 - An always-visible Starting Point section for coordinate-only orchestrators that begin before the work has a project, with the mission pane and promotion into a new or existing project.
-- Always-visible diffs against the base branch, with easy rebasing.
+- Always-visible branch-only diffs from the branch's fork point, with an upstream-ahead indicator and easy rebasing.
 - Queued comments on selected diff lines that can be sent back to an agent.
 - OpenCode session resume and discovery.
 - Cross-pane macros with short descriptions, auto-created targets (including new Starting Point agents), optional Enter submission, per-macro focus overrides, optional name prompts for new Starting Point agents, background delivery badges, and configurable focus.

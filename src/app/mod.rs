@@ -178,7 +178,7 @@ pub struct App {
     pub(crate) diff_cursor: usize,
     pub(crate) diff_selection: Option<DiffSelectionState>,
     pub(crate) queued_diff_comments: Vec<QueuedDiffComment>,
-    pub(crate) base_branch_updates: HashMap<String, BaseBranchUpdate>,
+    pub(crate) change_bases: HashMap<String, BranchChangeBase>,
     pub(crate) theme: Theme,
     pub(crate) tick_count: u64,
     /// Wall-clock reference for time-based animations (spinners). Using
@@ -318,6 +318,8 @@ pub(crate) struct BranchSyncEntry {
     pub(crate) session_id: String,
     pub(crate) worktree_path: String,
     pub(crate) branch_name: String,
+    pub(crate) base_ref: String,
+    pub(crate) fetch_branch: String,
 }
 
 /// Snapshot of session data shared with the PR-sync background worker.
@@ -474,14 +476,71 @@ pub(crate) struct QueuedDiffComment {
 pub(crate) struct WatchedWorktree {
     pub(crate) session_id: String,
     pub(crate) path: PathBuf,
+    /// Configured base ref from the project or delegation (branch name or commit).
     pub(crate) base_ref: String,
+    /// Base branch to fetch from origin; empty for pinned delegation bases.
     pub(crate) fetch_branch: String,
 }
 
+/// Resolved comparison baseline for a branch's changes pane.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct BaseBranchUpdate {
-    pub(crate) base_ref: String,
-    pub(crate) commits: usize,
+pub(crate) struct BranchChangeBase {
+    /// Human-readable configured base name, e.g. `main` or a short commit SHA.
+    pub(crate) base_label: String,
+    /// Commit the branch diverged from; all file lists and diffs use this ref.
+    pub(crate) fork_commit: String,
+    /// Upstream ref used to detect new base-branch commits, e.g. `origin/main`.
+    pub(crate) upstream_ref: String,
+    /// Number of commits on `upstream_ref` that are not in `HEAD`.
+    pub(crate) upstream_ahead: usize,
+}
+
+pub(crate) fn is_pinned_base_ref(base_ref: &str) -> bool {
+    base_ref.len() >= 7 && base_ref.len() <= 64 && base_ref.chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+pub(crate) fn base_label_for_ref(base_ref: &str) -> String {
+    if is_pinned_base_ref(base_ref) {
+        base_ref.chars().take(7).collect()
+    } else {
+        base_ref.to_string()
+    }
+}
+
+pub(crate) fn resolve_change_base_for_watched(
+    path: &Path,
+    base_ref: &str,
+    fetch_branch: &str,
+) -> anyhow::Result<BranchChangeBase> {
+    let track_upstream = !fetch_branch.trim().is_empty();
+    let upstream_ref = if track_upstream {
+        git::preferred_rebase_base_ref(path, fetch_branch)
+    } else {
+        base_ref.to_string()
+    };
+    let fork_commit = git::merge_base(path, "HEAD", &upstream_ref)?
+        .ok_or_else(|| anyhow::anyhow!("HEAD and {upstream_ref} have no common ancestor"))?;
+    let upstream_ahead = if track_upstream {
+        git::ahead_behind(path, "HEAD", &upstream_ref)?.1
+    } else {
+        0
+    };
+    Ok(BranchChangeBase {
+        base_label: base_label_for_ref(base_ref),
+        fork_commit,
+        upstream_ref,
+        upstream_ahead,
+    })
+}
+
+pub(crate) fn branch_changes_for_watched(
+    path: &Path,
+    base_ref: &str,
+    fetch_branch: &str,
+) -> anyhow::Result<(BranchChangeBase, Vec<ChangedFile>, Vec<ChangedFile>)> {
+    let change_base = resolve_change_base_for_watched(path, base_ref, fetch_branch)?;
+    let (staged, unstaged) = git::changed_files_against_base(path, &change_base.fork_commit)?;
+    Ok((change_base, staged, unstaged))
 }
 
 /// Result of a push after checking the remote branch first.
@@ -497,18 +556,6 @@ pub(crate) enum PushOutcome {
         divergence: git::RemoteDivergence,
     },
     Failed(String),
-}
-
-pub(crate) fn base_branch_update_for(path: &Path, base_ref: &str) -> Option<BaseBranchUpdate> {
-    let preferred_ref = git::preferred_rebase_base_ref(path, base_ref);
-    git::ahead_behind(path, "HEAD", &preferred_ref)
-        .ok()
-        .and_then(|(_, behind)| {
-            (behind > 0).then_some(BaseBranchUpdate {
-                base_ref: preferred_ref,
-                commits: behind,
-            })
-        })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2365,7 +2412,7 @@ pub(crate) enum WorkerEvent {
         quiet: bool,
         staged: Vec<ChangedFile>,
         unstaged: Vec<ChangedFile>,
-        base_update: Option<BaseBranchUpdate>,
+        change_base: BranchChangeBase,
     },
     ChangedFilesFailed {
         watched: WatchedWorktree,
@@ -2418,6 +2465,7 @@ pub(crate) enum WorkerEvent {
         result: Result<(), String>,
     },
     BranchSyncReady(Vec<(String, String)>),
+    BranchBaseStatusesReady(Vec<(String, Option<BranchChangeBase>)>),
     BranchRenameCompleted {
         session_id: String,
         new_branch: String,
@@ -2747,7 +2795,7 @@ impl App {
             diff_cursor: 0,
             diff_selection: None,
             queued_diff_comments: Vec::new(),
-            base_branch_updates: HashMap::new(),
+            change_bases: HashMap::new(),
             theme,
             tick_count: 0,
             start_time: Instant::now(),
@@ -3187,7 +3235,9 @@ impl App {
             Action::PasteSelectionToAgent => self.active_terminal_id.is_some(),
             Action::OpenMacroBar => !self.config.macros.entries.is_empty(),
             Action::RebaseCurrentBranch => self.selected_session().is_some_and(|session| {
-                self.base_branch_updates.contains_key(&session.id)
+                self.change_bases
+                    .get(&session.id)
+                    .is_some_and(|change_base| change_base.upstream_ahead > 0)
                     && !self.force_pushes_in_flight.contains(&session.id)
             }),
             Action::ForcePushToRemote => self.selected_session().is_some_and(|session| {
@@ -3954,15 +4004,35 @@ impl App {
             .unwrap_or_else(|| session.source_branch.clone())
     }
 
-    pub(crate) fn diff_base_ref_for_session(&self, session: &AgentSession) -> String {
-        let configured_base = self.configured_base_ref_for_session(session);
-        if configured_base.len() >= 7
-            && configured_base.len() <= 64
-            && configured_base.chars().all(|ch| ch.is_ascii_hexdigit())
-        {
-            return configured_base;
+    pub(crate) fn fetch_branch_for_session(&self, session: &AgentSession) -> String {
+        if self.delegation_for_session(&session.id).is_some() {
+            return String::new();
         }
-        git::preferred_rebase_base_ref(Path::new(&session.worktree_path), &configured_base)
+        let configured_base = self.configured_base_ref_for_session(session);
+        if is_pinned_base_ref(&configured_base) {
+            String::new()
+        } else {
+            configured_base
+        }
+    }
+
+    pub(crate) fn change_base_for_session(
+        &self,
+        session: &AgentSession,
+    ) -> Option<&BranchChangeBase> {
+        self.change_bases.get(&session.id)
+    }
+
+    pub(crate) fn fork_commit_for_session(&self, session: &AgentSession) -> anyhow::Result<String> {
+        self.change_bases
+            .get(&session.id)
+            .map(|change_base| change_base.fork_commit.clone())
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Changes for \"{}\" are still refreshing. Try opening the diff again once the changes pane finishes loading.",
+                    session.branch_name
+                )
+            })
     }
 
     /// Provider currently driving the session's live PTY, if any. After an
@@ -3999,17 +4069,11 @@ impl App {
         }
         let selected = self.selected_session().map(|s| {
             let configured_base_ref = self.configured_base_ref_for_session(s);
-            let fetch_branch = if self.delegation_for_session(&s.id).is_some() {
-                // Delegated bases are frozen commits. Fetching `origin/<sha>`
-                // is meaningless and noisy, so leave branch refresh off.
-                String::new()
-            } else {
-                configured_base_ref.clone()
-            };
+            let fetch_branch = self.fetch_branch_for_session(s);
             (
                 s.id.clone(),
                 PathBuf::from(&s.worktree_path),
-                self.diff_base_ref_for_session(s),
+                configured_base_ref,
                 fetch_branch,
             )
         });
@@ -4047,30 +4111,29 @@ impl App {
                 if show_status {
                     self.set_busy(format!(
                         "Refreshing changes against {} for {}.",
-                        watched.base_ref,
+                        base_label_for_ref(&watched.base_ref),
                         watched.path.display()
                     ));
                 }
                 std::thread::spawn(move || {
-                    let event =
-                        match git::changed_files_against_base(&watched.path, &watched.base_ref) {
-                            Ok((staged, unstaged)) => {
-                                let base_update =
-                                    base_branch_update_for(&watched.path, &watched.base_ref);
-                                WorkerEvent::ChangedFilesReady {
-                                    watched,
-                                    quiet: !show_status,
-                                    staged,
-                                    unstaged,
-                                    base_update,
-                                }
-                            }
-                            Err(err) => WorkerEvent::ChangedFilesFailed {
-                                watched,
-                                quiet: !show_status,
-                                message: format!("Failed to refresh changes against base: {err}"),
-                            },
-                        };
+                    let event = match branch_changes_for_watched(
+                        &watched.path,
+                        &watched.base_ref,
+                        &watched.fetch_branch,
+                    ) {
+                        Ok((change_base, staged, unstaged)) => WorkerEvent::ChangedFilesReady {
+                            watched,
+                            quiet: !show_status,
+                            staged,
+                            unstaged,
+                            change_base,
+                        },
+                        Err(err) => WorkerEvent::ChangedFilesFailed {
+                            watched,
+                            quiet: !show_status,
+                            message: format!("Failed to refresh changes against base: {err}"),
+                        },
+                    };
                     let _ = tx.send(event);
                 });
             }
@@ -4346,6 +4409,8 @@ impl App {
                     session_id: s.id.clone(),
                     worktree_path: s.worktree_path.clone(),
                     branch_name: s.branch_name.clone(),
+                    base_ref: self.configured_base_ref_for_session(s),
+                    fetch_branch: self.fetch_branch_for_session(s),
                 })
                 .collect();
         }

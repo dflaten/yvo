@@ -129,23 +129,16 @@ impl App {
                     quiet,
                     staged,
                     unstaged,
-                    base_update,
+                    change_base,
                 } => {
                     if self.is_current_watched_worktree(&watched) {
                         self.staged_files = staged;
                         self.unstaged_files = unstaged;
-                        if let Some(update) = base_update {
-                            self.base_branch_updates
-                                .insert(watched.session_id.clone(), update);
-                        } else {
-                            self.base_branch_updates.remove(&watched.session_id);
-                        }
+                        let label = change_base.base_label.clone();
+                        self.change_bases.insert(watched.session_id.clone(), change_base);
                         self.clamp_files_cursor();
                         if !quiet {
-                            self.set_info(format!(
-                                "Changes refreshed against {}.",
-                                watched.base_ref
-                            ));
+                            self.set_info(format!("Changes refreshed against {label}."));
                         }
                     }
                 }
@@ -155,7 +148,7 @@ impl App {
                     message,
                 } => {
                     if self.is_current_watched_worktree(&watched) {
-                        self.base_branch_updates.remove(&watched.session_id);
+                        self.change_bases.remove(&watched.session_id);
                         if !quiet {
                             self.set_error(message);
                         }
@@ -293,7 +286,7 @@ impl App {
                     self.rebases_in_flight.remove(&session_id);
                     match result {
                         Ok(()) => {
-                            self.base_branch_updates.remove(&session_id);
+                            self.change_bases.remove(&session_id);
                             let message = if needs_force_push {
                                 let hint = self.force_push_hint();
                                 format!(
@@ -376,6 +369,18 @@ impl App {
                         ));
                     }
                 },
+                WorkerEvent::BranchBaseStatusesReady(updates) => {
+                    for (session_id, change_base) in updates {
+                        match change_base {
+                            Some(change_base) => {
+                                self.change_bases.insert(session_id, change_base);
+                            }
+                            None => {
+                                self.change_bases.remove(&session_id);
+                            }
+                        }
+                    }
+                }
                 WorkerEvent::BranchSyncReady(updates) => {
                     let mut changed = false;
                     for (session_id, actual_branch) in updates {
@@ -2537,15 +2542,30 @@ impl App {
                     Err(_) => continue,
                 };
                 let mut updates = Vec::new();
+                let mut base_statuses = Vec::with_capacity(snapshot.len());
                 for entry in &snapshot {
-                    if let Ok(actual) = git::current_branch(Path::new(&entry.worktree_path))
+                    let worktree = Path::new(&entry.worktree_path);
+                    if let Ok(actual) = git::current_branch(worktree)
                         && actual != entry.branch_name
                     {
                         updates.push((entry.session_id.clone(), actual));
                     }
+                    let change_base = resolve_change_base_for_watched(
+                        worktree,
+                        &entry.base_ref,
+                        &entry.fetch_branch,
+                    )
+                    .ok();
+                    base_statuses.push((entry.session_id.clone(), change_base));
                 }
                 if !updates.is_empty() && tx.send(WorkerEvent::BranchSyncReady(updates)).is_err() {
                     break; // receiver dropped, app is shutting down
+                }
+                if tx
+                    .send(WorkerEvent::BranchBaseStatusesReady(base_statuses))
+                    .is_err()
+                {
+                    break;
                 }
             }
         });
@@ -2854,21 +2874,19 @@ impl App {
                 thread::sleep(interval);
                 let watched_worktree = watched.lock().ok().and_then(|guard| guard.clone());
                 if let Some(watched_worktree) = watched_worktree {
-                    match git::changed_files_against_base(
+                    match branch_changes_for_watched(
                         &watched_worktree.path,
                         &watched_worktree.base_ref,
+                        &watched_worktree.fetch_branch,
                     ) {
-                        Ok((staged, unstaged)) => {
+                        Ok((change_base, staged, unstaged)) => {
                             if tx
                                 .send(WorkerEvent::ChangedFilesReady {
-                                    base_update: base_branch_update_for(
-                                        &watched_worktree.path,
-                                        &watched_worktree.base_ref,
-                                    ),
                                     watched: watched_worktree,
                                     quiet: true,
                                     staged,
                                     unstaged,
+                                    change_base,
                                 })
                                 .is_err()
                             {
@@ -2923,35 +2941,19 @@ impl App {
                     ));
                     continue;
                 }
-                let mut refreshed_watch = watched_worktree.clone();
-                refreshed_watch.base_ref = git::preferred_rebase_base_ref(
-                    &refreshed_watch.path,
-                    &refreshed_watch.fetch_branch,
-                );
-                if let Ok(mut guard) = watched.lock()
-                    && guard.as_ref().is_some_and(|current| {
-                        current.session_id == refreshed_watch.session_id
-                            && current.path == refreshed_watch.path
-                            && current.fetch_branch == refreshed_watch.fetch_branch
-                    })
-                {
-                    *guard = Some(refreshed_watch.clone());
-                }
-                match git::changed_files_against_base(
-                    &refreshed_watch.path,
-                    &refreshed_watch.base_ref,
+                match branch_changes_for_watched(
+                    &watched_worktree.path,
+                    &watched_worktree.base_ref,
+                    &watched_worktree.fetch_branch,
                 ) {
-                    Ok((staged, unstaged)) => {
+                    Ok((change_base, staged, unstaged)) => {
                         if tx
                             .send(WorkerEvent::ChangedFilesReady {
-                                base_update: base_branch_update_for(
-                                    &refreshed_watch.path,
-                                    &refreshed_watch.base_ref,
-                                ),
-                                watched: refreshed_watch,
+                                watched: watched_worktree,
                                 quiet: true,
                                 staged,
                                 unstaged,
+                                change_base,
                             })
                             .is_err()
                         {
@@ -2961,7 +2963,7 @@ impl App {
                     Err(err) => {
                         if tx
                             .send(WorkerEvent::ChangedFilesFailed {
-                                watched: refreshed_watch,
+                                watched: watched_worktree,
                                 quiet: true,
                                 message: format!(
                                     "Failed to refresh changes after fetching base branch: {err}"
@@ -8361,12 +8363,9 @@ JSON"#,
         assert!(app.status.message().contains("network down"));
 
         app.rebases_in_flight.insert("session-1".to_string());
-        app.base_branch_updates.insert(
+        app.change_bases.insert(
             "session-1".to_string(),
-            BaseBranchUpdate {
-                base_ref: "origin/main".to_string(),
-                commits: 2,
-            },
+            super::super::test_support::test_change_base(2),
         );
         send_event(
             &mut app,
@@ -8379,7 +8378,7 @@ JSON"#,
             },
         );
         assert!(!app.rebases_in_flight.contains("session-1"));
-        assert!(!app.base_branch_updates.contains_key("session-1"));
+        assert!(!app.change_bases.contains_key("session-1"));
 
         app.rebases_in_flight.insert("session-1".to_string());
         send_event(
@@ -8392,6 +8391,20 @@ JSON"#,
                 result: Err("conflict".to_string()),
             },
         );
+
+        send_event(
+            &mut app,
+            WorkerEvent::BranchBaseStatusesReady(vec![(
+                "session-1".to_string(),
+                Some(super::super::test_support::test_change_base(4)),
+            )]),
+        );
+        assert_eq!(app.change_bases["session-1"].upstream_ahead, 4);
+        send_event(
+            &mut app,
+            WorkerEvent::BranchBaseStatusesReady(vec![("session-1".to_string(), None)]),
+        );
+        assert!(!app.change_bases.contains_key("session-1"));
 
         app.sessions[0].title = Some("Old title".to_string());
         send_event(
@@ -8449,15 +8462,12 @@ JSON"#,
                 quiet: false,
                 staged: vec![changed.clone()],
                 unstaged: vec![changed.clone()],
-                base_update: Some(BaseBranchUpdate {
-                    base_ref: "origin/main".to_string(),
-                    commits: 2,
-                }),
+                change_base: super::super::test_support::test_change_base(2),
             },
         );
         assert_eq!(app.staged_files.len(), 1);
         assert_eq!(app.unstaged_files.len(), 1);
-        assert!(app.base_branch_updates.contains_key("session-1"));
+        assert!(app.change_bases.contains_key("session-1"));
         assert!(app.status.message().contains("Changes refreshed"));
         send_event(
             &mut app,
@@ -8467,7 +8477,7 @@ JSON"#,
                 message: "git failed".to_string(),
             },
         );
-        assert!(!app.base_branch_updates.contains_key("session-1"));
+        assert!(!app.change_bases.contains_key("session-1"));
         assert_eq!(app.status.tone(), StatusTone::Error);
         assert!(app.status.message().contains("git failed"));
 
