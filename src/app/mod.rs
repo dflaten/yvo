@@ -4024,17 +4024,15 @@ impl App {
     }
 
     pub(crate) fn fork_commit_for_session(&self, session: &AgentSession) -> anyhow::Result<String> {
-        if let Some(change_base) = self.change_bases.get(&session.id) {
-            return Ok(change_base.fork_commit.clone());
-        }
-        let configured_base = self.configured_base_ref_for_session(session);
-        let fetch_branch = self.fetch_branch_for_session(session);
-        let change_base = resolve_change_base_for_watched(
-            Path::new(&session.worktree_path),
-            &configured_base,
-            &fetch_branch,
-        )?;
-        Ok(change_base.fork_commit)
+        self.change_bases
+            .get(&session.id)
+            .map(|change_base| change_base.fork_commit.clone())
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Changes for \"{}\" are still refreshing. Try opening the diff again once the changes pane finishes loading.",
+                    session.branch_name
+                )
+            })
     }
 
     /// Provider currently driving the session's live PTY, if any. After an

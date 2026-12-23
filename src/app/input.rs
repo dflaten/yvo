@@ -9153,6 +9153,14 @@ not_a_real_action = ["x"]
         std::fs::write(&file_path, updated).expect("write updated");
     }
 
+    fn test_change_base_at_head(app: &App) -> crate::app::BranchChangeBase {
+        let mut change_base = crate::app::test_support::test_change_base(0);
+        change_base.fork_commit =
+            crate::git::head_commit(std::path::Path::new(&app.sessions[0].worktree_path))
+                .expect("head commit");
+        change_base
+    }
+
     #[test]
     fn refresh_selected_project_blocks_repeat_presses_while_pull_is_running() {
         let mut app = test_app(default_bindings());
@@ -11257,6 +11265,8 @@ not_a_real_action = ["x"]
             binary: false,
             branch_only: false,
         }];
+        app.change_bases
+            .insert(app.sessions[0].id.clone(), test_change_base_at_head(&app));
         app.selected_left = 1;
         app.focus = FocusPane::Files;
         app.right_section = RightSection::Unstaged;
@@ -11564,6 +11574,8 @@ not_a_real_action = ["x"]
             binary: false,
             branch_only: false,
         }];
+        app.change_bases
+            .insert(app.sessions[0].id.clone(), test_change_base_at_head(&app));
         app.selected_left = 1;
         app.focus = FocusPane::Files;
         app.right_section = RightSection::Unstaged;
@@ -11596,6 +11608,8 @@ not_a_real_action = ["x"]
             binary: false,
             branch_only: false,
         }];
+        app.change_bases
+            .insert(app.sessions[0].id.clone(), test_change_base_at_head(&app));
         app.selected_left = 1;
 
         // Focus starts on the center pane (agent output), NOT on Files.
