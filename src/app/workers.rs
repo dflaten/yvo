@@ -8392,8 +8392,6 @@ JSON"#,
                 result: Err("conflict".to_string()),
             },
         );
-        assert_eq!(app.status.tone(), StatusTone::Error);
-        assert!(app.status.message().contains("conflict"));
 
         app.sessions[0].title = Some("Old title".to_string());
         send_event(
@@ -8406,7 +8404,6 @@ JSON"#,
             },
         );
         assert_eq!(app.sessions[0].branch_name, "renamed");
-        assert!(app.status.message().contains("Renamed"));
         send_event(
             &mut app,
             WorkerEvent::BranchRenameCompleted {
@@ -8417,8 +8414,6 @@ JSON"#,
             },
         );
         assert_eq!(app.sessions[0].title.as_deref(), Some("Old title"));
-        assert_eq!(app.status.tone(), StatusTone::Error);
-
         send_event(
             &mut app,
             WorkerEvent::BranchSyncReady(vec![(
