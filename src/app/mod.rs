@@ -3613,33 +3613,39 @@ impl App {
     /// Return every macro matching `query`, searching name first, then the
     /// short description, then the full text in config declaration order.
     /// `surface` is a routing target, so the active pane does not filter the
-    /// list.
+    /// list. Macros that can run in the current context are always listed
+    /// before unavailable ones, while preserving the existing order within
+    /// each group.
     pub(crate) fn filtered_macros(&self, query: &str) -> Vec<(&str, &crate::config::MacroEntry)> {
         let needle = query.trim().to_lowercase();
-        if needle.is_empty() {
-            return self
-                .config
+        let mut matches = if needle.is_empty() {
+            self.config
                 .macros
                 .entries
                 .iter()
                 .map(|(name, entry)| (name.as_str(), entry))
-                .collect();
-        }
-        let mut name_matches = Vec::new();
-        let mut description_matches = Vec::new();
-        let mut text_matches = Vec::new();
-        for (name, entry) in &self.config.macros.entries {
-            if name.to_lowercase().contains(&needle) {
-                name_matches.push((name.as_str(), entry));
-            } else if entry.description.to_lowercase().contains(&needle) {
-                description_matches.push((name.as_str(), entry));
-            } else if entry.text.to_lowercase().contains(&needle) {
-                text_matches.push((name.as_str(), entry));
+                .collect()
+        } else {
+            let mut name_matches = Vec::new();
+            let mut description_matches = Vec::new();
+            let mut text_matches = Vec::new();
+            for (name, entry) in &self.config.macros.entries {
+                if name.to_lowercase().contains(&needle) {
+                    name_matches.push((name.as_str(), entry));
+                } else if entry.description.to_lowercase().contains(&needle) {
+                    description_matches.push((name.as_str(), entry));
+                } else if entry.text.to_lowercase().contains(&needle) {
+                    text_matches.push((name.as_str(), entry));
+                }
             }
-        }
-        name_matches.extend(description_matches);
-        name_matches.extend(text_matches);
-        name_matches
+            name_matches.extend(description_matches);
+            name_matches.extend(text_matches);
+            name_matches
+        };
+        // Stable sort keeps declaration order (and search match quality) within
+        // the available and unavailable groups.
+        matches.sort_by_key(|(_, entry)| self.macro_unavailable_reason(entry).is_some());
+        matches
     }
 
     pub(crate) fn left_items(&self) -> &[LeftItem] {

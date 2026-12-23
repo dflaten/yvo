@@ -18012,6 +18012,111 @@ cyan = "#00ffff"
     }
 
     #[test]
+    fn macro_bar_orders_available_macros_before_unavailable_ones() {
+        let mut app = test_app(default_bindings());
+        let entry = |surface: crate::config::MacroSurface| crate::config::MacroEntry {
+            text: "run".to_string(),
+            description: String::new(),
+            surface,
+            submit: false,
+            focus_on_launch: None,
+            ask_name: false,
+        };
+        app.config.macros.entries.insert(
+            "Agent".to_string(),
+            entry(crate::config::MacroSurface::Agent),
+        );
+        app.config.macros.entries.insert(
+            "Plan".to_string(),
+            entry(crate::config::MacroSurface::Starting),
+        );
+        app.config.macros.entries.insert(
+            "Terminal".to_string(),
+            entry(crate::config::MacroSurface::Terminal),
+        );
+        app.config.macros.entries.insert(
+            "Explore".to_string(),
+            entry(crate::config::MacroSurface::Starting),
+        );
+
+        let names = |app: &App| -> Vec<String> {
+            app.filtered_macros("")
+                .into_iter()
+                .map(|(name, _)| name.to_string())
+                .collect()
+        };
+
+        // With a selected session every macro is available, so declaration
+        // order is preserved.
+        assert!(app.selected_session().is_some());
+        assert_eq!(names(&app), vec!["Agent", "Plan", "Terminal", "Explore"]);
+
+        // Without a session, Starting Point macros are the only runnable ones
+        // and move to the top while keeping their relative order.
+        app.selected_left = 0;
+        assert!(app.selected_session().is_none());
+        assert_eq!(names(&app), vec!["Plan", "Explore", "Agent", "Terminal"]);
+    }
+
+    #[test]
+    fn macro_bar_spaces_each_macro_row_apart() {
+        let mut app = test_app(default_bindings());
+        for name in ["First macro", "Second macro", "Third macro"] {
+            app.config.macros.entries.insert(
+                name.to_string(),
+                crate::config::MacroEntry {
+                    text: "run".to_string(),
+                    description: "Test macro".to_string(),
+                    surface: crate::config::MacroSurface::Agent,
+                    submit: false,
+                    focus_on_launch: None,
+                    ask_name: false,
+                },
+            );
+        }
+        app.open_macro_bar().expect("open macro bar");
+        for _ in 0..2 {
+            app.handle_macro_bar_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+                .expect("select last macro");
+        }
+
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("draw macro bar");
+
+        let buffer = terminal.backend().buffer();
+        let area = *buffer.area();
+        let find_row = |needle: &str| {
+            (area.top()..area.bottom())
+                .find(|&y| row_text(buffer, y).contains(needle))
+                .unwrap_or_else(|| panic!("{needle:?} row should be rendered"))
+        };
+        let first_y = find_row("First macro");
+        let second_y = find_row("Second macro");
+        let third_y = find_row("Third macro");
+
+        assert_eq!(second_y - first_y, 2, "one blank row between macros");
+        assert_eq!(third_y - second_y, 2, "one blank row between macros");
+        let popup_width = (area.width - 4).clamp(20, 84);
+        let inner_left = (area.width - popup_width) / 2 + 1;
+        let inner_right = inner_left + popup_width - 2;
+        let spacer: String = (inner_left..inner_right)
+            .map(|x| buffer[(x, first_y + 1)].symbol())
+            .collect();
+        assert!(
+            spacer.trim().is_empty(),
+            "the row between macros should be blank; got: {spacer:?}"
+        );
+        assert_eq!(
+            buffer[(inner_left, third_y + 1)].bg,
+            app.theme.selection_bg,
+            "the selected last macro should have the same two-line highlight height as earlier rows"
+        );
+    }
+
+    #[test]
     fn open_macro_bar_allows_starting_macro_without_a_selected_session() {
         let mut app = test_app(default_bindings());
         app.selected_left = 0;
