@@ -7999,7 +7999,10 @@ impl App {
                                 style,
                             ));
                         }
-                        ListItem::new(Line::from(spans))
+                        // Every row is two lines tall, including the last, so
+                        // the selection highlight has the same height
+                        // everywhere.
+                        ListItem::new(vec![Line::from(spans), Line::from("")])
                     })
                     .collect();
 
@@ -8453,7 +8456,10 @@ impl App {
         }
 
         // One popup: input row, divider, column header, list, and a border.
-        let list_rows = (filtered.len() as u16).clamp(1, 10);
+        // Each macro row is two lines tall (content plus a spacer), including
+        // the last one so every selection highlight has equal height.
+        let visible_macros = (filtered.len() as u16).clamp(1, 10);
+        let list_rows = visible_macros * 2;
         let width = area.width.saturating_sub(4).clamp(20, 84);
         let height = (list_rows + 5).min(area.height);
         let bar_area = centered_rect_exact(width, height, area);
@@ -8607,7 +8613,9 @@ impl App {
                             style,
                         ));
                     }
-                    ListItem::new(Line::from(spans))
+                    // Every row is two lines tall, including the last, so the
+                    // selection highlight has the same height everywhere.
+                    ListItem::new(vec![Line::from(spans), Line::from("")])
                 })
                 .collect()
         };
