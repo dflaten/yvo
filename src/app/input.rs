@@ -1858,9 +1858,17 @@ impl App {
                         .get(selected)
                         .map(|(name, entry)| ((*name).to_string(), (*entry).clone()))
                 };
-                self.close_macro_bar();
                 if let Some((name, entry)) = selection {
+                    if let Some(reason) = self.macro_unavailable_reason(&entry) {
+                        self.set_error(format!(
+                            "Macro \"{name}\" {reason}. Select an agent session first, or choose a Starting Point macro."
+                        ));
+                        return Ok(false);
+                    }
+                    self.close_macro_bar();
                     self.run_macro(name, entry);
+                } else {
+                    self.close_macro_bar();
                 }
             }
             KeyCode::Up => {
@@ -1906,12 +1914,10 @@ impl App {
     }
 
     /// Open the macro command bar. Reused by the interactive PTY byte path
-    /// and the non-interactive center-pane binding/palette command.
+    /// and the non-interactive binding/palette command. The bar opens even
+    /// without a selected session; macros that need one are marked unavailable
+    /// in the list and rejected on Enter.
     pub(crate) fn open_macro_bar(&mut self) -> Result<()> {
-        if self.selected_session().is_none() && !self.has_starting_macros() {
-            self.set_error("Select an agent session first.");
-            return Ok(());
-        }
         if self.config.macros.entries.is_empty() {
             self.set_info("No macros defined. Use edit-macros to create one.");
             self.raw_input_buf.clear();
@@ -1931,12 +1937,23 @@ impl App {
         Ok(())
     }
 
-    pub(crate) fn has_starting_macros(&self) -> bool {
-        self.config
-            .macros
-            .entries
-            .values()
-            .any(|entry| entry.surface == MacroSurface::Starting)
+    /// Explain why a macro cannot run in the current context, if anything.
+    /// Starting Point macros create their own agent, so they work without a
+    /// selected session; every other surface routes through the selected
+    /// session's agent or companion terminal.
+    pub(crate) fn macro_unavailable_reason(
+        &self,
+        entry: &crate::config::MacroEntry,
+    ) -> Option<&'static str> {
+        match entry.surface {
+            MacroSurface::Starting => None,
+            MacroSurface::Agent | MacroSurface::Terminal | MacroSurface::Both
+                if self.selected_session().is_none() =>
+            {
+                Some("requires a selected agent session")
+            }
+            _ => None,
+        }
     }
 
     fn run_macro(&mut self, name: String, entry: crate::config::MacroEntry) {
@@ -17817,6 +17834,60 @@ cyan = "#00ffff"
     }
 
     #[test]
+    fn macro_bar_dims_unavailable_macros_and_shows_the_reason() {
+        let mut app = test_app(default_bindings());
+        app.selected_left = 0;
+        assert!(app.selected_session().is_none());
+        app.config.macros.entries.insert(
+            "Plan".to_string(),
+            crate::config::MacroEntry {
+                text: "plan".to_string(),
+                description: String::new(),
+                surface: crate::config::MacroSurface::Starting,
+                submit: false,
+                focus_on_launch: None,
+                ask_name: false,
+            },
+        );
+        app.config.macros.entries.insert(
+            "Agent".to_string(),
+            crate::config::MacroEntry {
+                text: "hello".to_string(),
+                description: "Runs in the agent".to_string(),
+                surface: crate::config::MacroSurface::Agent,
+                submit: false,
+                focus_on_launch: None,
+                ask_name: false,
+            },
+        );
+        app.open_macro_bar().expect("open macro bar");
+
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("draw macro bar");
+
+        let buffer = terminal.backend().buffer();
+        let area = *buffer.area();
+        let (y, row) = (area.top()..area.bottom())
+            .find_map(|y| {
+                let row = row_text(buffer, y);
+                row.contains("Unavailable").then_some((y, row))
+            })
+            .expect("unavailable macro row should be rendered");
+
+        assert!(
+            row.contains("Unavailable · requires a selected agent session"),
+            "row should explain why the macro is unavailable; got: {row:?}"
+        );
+        let target_x = area.left() + row_col_for(&row, "agent");
+        let reason_x = area.left() + row_col_for(&row, "Unavailable");
+        assert_eq!(buffer[(target_x, y)].fg, app.theme.hint_dim_key_fg);
+        assert_eq!(buffer[(reason_x, y)].fg, app.theme.hint_dim_desc_fg);
+    }
+
+    #[test]
     fn macro_bar_renders_a_visible_centered_popup() {
         let mut app = test_app(default_bindings());
         app.config.macros.entries.insert(
@@ -17965,6 +18036,83 @@ cyan = "#00ffff"
         assert!(
             app.macro_bar.is_some(),
             "a Starting Point macro should open the bar without a selected session"
+        );
+    }
+
+    #[test]
+    fn open_macro_bar_opens_without_a_selected_session_and_marks_unavailable_macros() {
+        let mut app = test_app(default_bindings());
+        app.selected_left = 0;
+        assert!(app.selected_session().is_none());
+        app.config.macros.entries.insert(
+            "Agent".to_string(),
+            crate::config::MacroEntry {
+                text: "hello".to_string(),
+                description: String::new(),
+                surface: crate::config::MacroSurface::Agent,
+                submit: false,
+                focus_on_launch: None,
+                ask_name: false,
+            },
+        );
+        app.config.macros.entries.insert(
+            "Plan".to_string(),
+            crate::config::MacroEntry {
+                text: "plan".to_string(),
+                description: String::new(),
+                surface: crate::config::MacroSurface::Starting,
+                submit: false,
+                focus_on_launch: None,
+                ask_name: false,
+            },
+        );
+
+        app.open_macro_bar().expect("open macro bar");
+
+        assert!(app.macro_bar.is_some(), "bar should open with no selection");
+        assert_eq!(app.filtered_macros("").len(), 2);
+        assert_eq!(
+            app.macro_unavailable_reason(&app.config.macros.entries["Agent"]),
+            Some("requires a selected agent session")
+        );
+        assert_eq!(
+            app.macro_unavailable_reason(&app.config.macros.entries["Plan"]),
+            None
+        );
+    }
+
+    #[test]
+    fn macro_bar_enter_on_unavailable_macro_keeps_bar_open_and_explains() {
+        let mut app = test_app(default_bindings());
+        app.selected_left = 0;
+        assert!(app.selected_session().is_none());
+        app.config.macros.entries.insert(
+            "Agent".to_string(),
+            crate::config::MacroEntry {
+                text: "hello".to_string(),
+                description: String::new(),
+                surface: crate::config::MacroSurface::Agent,
+                submit: false,
+                focus_on_launch: None,
+                ask_name: false,
+            },
+        );
+
+        app.open_macro_bar().expect("open macro bar");
+        assert!(app.macro_bar.is_some());
+        app.handle_macro_bar_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("handle enter");
+
+        assert!(
+            app.macro_bar.is_some(),
+            "unavailable macros should not close the bar"
+        );
+        assert!(
+            app.status
+                .message()
+                .contains("requires a selected agent session"),
+            "status should explain why the macro cannot run; got: {}",
+            app.status.message()
         );
     }
 
@@ -18705,6 +18853,31 @@ cyan = "#00ffff"
             .expect("palette command");
 
         assert!(app.macro_bar.is_some());
+    }
+
+    #[test]
+    fn open_macro_bar_palette_command_is_available_without_a_selected_session() {
+        let mut app = test_app(default_bindings());
+        app.selected_left = 0;
+        assert!(app.selected_session().is_none());
+        app.config.macros.entries.insert(
+            "agent".to_string(),
+            crate::config::MacroEntry {
+                text: "hello".to_string(),
+                description: String::new(),
+                surface: crate::config::MacroSurface::Agent,
+                submit: false,
+                focus_on_launch: None,
+                ask_name: false,
+            },
+        );
+
+        let names: Vec<_> = app
+            .filtered_palette_commands("open-macro-bar")
+            .into_iter()
+            .filter_map(|binding| binding.palette_name)
+            .collect();
+        assert!(names.contains(&"open-macro-bar"));
     }
 
     #[test]

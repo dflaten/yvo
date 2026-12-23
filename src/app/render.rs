@@ -8558,24 +8558,41 @@ impl App {
             filtered
                 .iter()
                 .map(|&(name, entry)| {
+                    let unavailable_reason = self.macro_unavailable_reason(entry);
                     let name = pad_to_display_width(name, name_col);
-                    let description = macro_description_line(&entry.description, &entry.text);
-                    let has_description = !entry.description.trim().is_empty();
+                    let description = match unavailable_reason {
+                        Some(reason) => format!("Unavailable · {reason}"),
+                        None => macro_description_line(&entry.description, &entry.text),
+                    };
+                    let has_description =
+                        unavailable_reason.is_none() && !entry.description.trim().is_empty();
+                    let name_style = if unavailable_reason.is_some() {
+                        Style::default().fg(self.theme.hint_dim_desc_fg)
+                    } else {
+                        Style::default()
+                            .fg(self.theme.help_section_header_fg)
+                            .add_modifier(Modifier::BOLD)
+                    };
+                    let target_color = if unavailable_reason.is_some() {
+                        self.theme.hint_dim_key_fg
+                    } else {
+                        self.theme.hint_key_fg
+                    };
+                    let submit_color = if unavailable_reason.is_some() {
+                        self.theme.hint_dim_desc_fg
+                    } else {
+                        self.theme.status_busy_fg
+                    };
                     let mut spans = vec![
-                        Span::styled(
-                            format!(" {name}"),
-                            Style::default()
-                                .fg(self.theme.help_section_header_fg)
-                                .add_modifier(Modifier::BOLD),
-                        ),
+                        Span::styled(format!(" {name}"), name_style),
                         Span::styled("  ", Style::default()),
                         Span::styled(
                             macro_target_label(entry.surface),
-                            Style::default().fg(self.theme.hint_key_fg),
+                            Style::default().fg(target_color),
                         ),
                         Span::styled(
                             macro_submit_marker(entry.submit),
-                            Style::default().fg(self.theme.status_busy_fg),
+                            Style::default().fg(submit_color),
                         ),
                         Span::styled(" ".repeat(MACRO_TARGET_DESCRIPTION_GAP), Style::default()),
                     ];
