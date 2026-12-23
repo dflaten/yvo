@@ -3841,81 +3841,34 @@ name = "test"
     }
 
     #[test]
-    fn default_config_round_trips_agent_scrollback_lines() {
+    fn default_config_round_trips_ui_editor_and_terminal_settings() {
         let mut config = Config::default();
         config.ui.agent_scrollback_lines = 12_345;
-        let rendered = render_config_default(&config);
-        let parsed: Config = toml::from_str(&rendered).expect("config should parse");
-        assert_eq!(parsed.ui.agent_scrollback_lines, 12_345);
-    }
-
-    #[test]
-    fn default_config_round_trips_base_branch_fetch_interval() {
-        let mut config = Config::default();
         config.ui.base_branch_fetch_interval = 0;
-        let rendered = render_config_default(&config);
-        let parsed: Config = toml::from_str(&rendered).expect("config should parse");
-        assert_eq!(parsed.ui.base_branch_fetch_interval, 0);
-    }
-
-    #[test]
-    fn default_config_round_trips_auto_reopen_options() {
-        let mut config = Config::default();
         config.ui.auto_reopen_agents = true;
-
-        let rendered = render_config_default(&config);
-        let parsed: Config = toml::from_str(&rendered).expect("config should parse");
-
-        assert!(parsed.ui.auto_reopen_agents);
-    }
-
-    #[test]
-    fn default_config_round_trips_default_editor() {
-        let mut config = Config::default();
+        config.ui.staged_pane_height_pct = 65;
+        config.ui.commit_pane_height_pct = 30;
+        config.ui.hide_starting_right_pane = false;
         config.editor.default = "zed".to_string();
-        let rendered = render_config_default(&config);
-        let parsed: Config = toml::from_str(&rendered).expect("config should parse");
-        assert_eq!(parsed.editor.default, "zed");
-    }
-
-    #[test]
-    fn default_config_round_trips_terminal_command() {
-        let mut config = Config::default();
         config.terminal.command = "fish".to_string();
         config.terminal.args = vec!["-l".to_string()];
-        let rendered = render_config_default(&config);
-        let parsed: Config = toml::from_str(&rendered).expect("config should parse");
-        assert_eq!(parsed.terminal.command, "fish");
-        assert_eq!(parsed.terminal.args, vec!["-l"]);
-    }
-
-    #[test]
-    fn default_config_round_trips_startup_command_terminal() {
-        let mut config = Config::default();
         config.startup_command_terminal.command = "/bin/bash".to_string();
         config.startup_command_terminal.args = vec!["-l".to_string(), "-c".to_string()];
+
         let rendered = render_config_default(&config);
         let parsed: Config = toml::from_str(&rendered).expect("config should parse");
+
+        assert_eq!(parsed.ui.agent_scrollback_lines, 12_345);
+        assert_eq!(parsed.ui.base_branch_fetch_interval, 0);
+        assert!(parsed.ui.auto_reopen_agents);
+        assert_eq!(parsed.ui.staged_pane_height_pct, 65);
+        assert_eq!(parsed.ui.commit_pane_height_pct, 30);
+        assert!(!parsed.ui.hide_starting_right_pane);
+        assert_eq!(parsed.editor.default, "zed");
+        assert_eq!(parsed.terminal.command, "fish");
+        assert_eq!(parsed.terminal.args, vec!["-l"]);
         assert_eq!(parsed.startup_command_terminal.command, "/bin/bash");
         assert_eq!(parsed.startup_command_terminal.args, vec!["-l", "-c"]);
-    }
-
-    #[test]
-    fn default_config_round_trips_staged_pane_height() {
-        let mut config = Config::default();
-        config.ui.staged_pane_height_pct = 65;
-        let rendered = render_config_default(&config);
-        let parsed: Config = toml::from_str(&rendered).expect("config should parse");
-        assert_eq!(parsed.ui.staged_pane_height_pct, 65);
-    }
-
-    #[test]
-    fn hide_starting_right_pane_round_trips() {
-        let mut config = Config::default();
-        config.ui.hide_starting_right_pane = false;
-        let rendered = render_config_default(&config);
-        let parsed: Config = toml::from_str(&rendered).expect("config should parse");
-        assert!(!parsed.ui.hide_starting_right_pane);
     }
 
     #[test]
@@ -4277,15 +4230,6 @@ dangerous = true
 
         assert!(err.to_string().contains("unsupported config key"));
         assert!(err.to_string().contains("remove it manually"));
-    }
-
-    #[test]
-    fn default_config_round_trips_commit_pane_height() {
-        let mut config = Config::default();
-        config.ui.commit_pane_height_pct = 30;
-        let rendered = render_config_default(&config);
-        let parsed: Config = toml::from_str(&rendered).expect("config should parse");
-        assert_eq!(parsed.ui.commit_pane_height_pct, 30);
     }
 
     #[test]

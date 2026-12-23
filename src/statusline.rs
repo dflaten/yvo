@@ -75,11 +75,35 @@ mod tests {
     use super::{StatusLine, StatusTone};
 
     #[test]
-    fn warning_tone_keeps_message_plain() {
+    fn constructors_set_tone_message_and_text() {
+        let status = StatusLine::new("ready");
+        assert_eq!(status.tone(), StatusTone::Info);
+        assert_eq!(status.message(), "ready");
+        assert_eq!(status.text(), "ready");
+
         let mut status = StatusLine::new("ready");
-        status.warning("something changed");
-        assert_eq!(status.tone(), StatusTone::Warning);
+        status.info("info");
+        assert_eq!(status.tone(), StatusTone::Info);
+        assert_eq!(status.message(), "info");
+        status.error("failed");
+        assert_eq!(status.tone(), StatusTone::Error);
+        assert_eq!(status.text(), "failed");
         // The warning colour carries the meaning — no "[warning]" prefix.
-        assert_eq!(status.text(), "something changed");
+        status.warning("careful");
+        assert_eq!(status.tone(), StatusTone::Warning);
+        assert_eq!(status.text(), "careful");
+    }
+
+    #[test]
+    fn busy_text_has_a_spinner_prefix_and_keeps_raw_message() {
+        let mut status = StatusLine::new("ready");
+        status.busy("working");
+        assert_eq!(status.tone(), StatusTone::Busy);
+        assert_eq!(status.message(), "working");
+        let text = status.text();
+        let (spinner, message) = text.split_once(' ').expect("spinner and message");
+        assert!(!spinner.is_empty());
+        assert_eq!(message, "working");
+        assert!("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".contains(spinner));
     }
 }

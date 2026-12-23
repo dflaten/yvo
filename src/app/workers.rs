@@ -8216,4 +8216,304 @@ JSON"#,
         assert!(draft.state_rank() > merged.state_rank());
         assert!(merged.state_rank() > closed.state_rank());
     }
+    fn worker_test_app() -> App {
+        use crate::app::test_support::{new_test_app, test_bindings, test_project, test_session};
+        let project = test_project("project-1", "demo", "/tmp/demo");
+        let session = test_session("session-1", "project-1", "/tmp/worktree");
+        let mut app = new_test_app(test_bindings(), vec![project], vec![session]);
+        app.rebuild_left_items();
+        app.select_left_target(&LeftSelectionTarget::Session("session-1".to_string()));
+        app
+    }
+
+    fn send_event(app: &mut App, event: WorkerEvent) {
+        app.worker_tx.send(event).expect("send worker event");
+        app.drain_events();
+    }
+
+    #[test]
+    fn drain_events_updates_commit_clipboard_and_terminal_progress() {
+        let mut app = worker_test_app();
+        app.create_agent_in_flight = true;
+        send_event(
+            &mut app,
+            WorkerEvent::CreateAgentProgress("building".to_string()),
+        );
+        assert_eq!(app.status.tone(), StatusTone::Busy);
+        assert!(app.status.message().contains("building"));
+        send_event(&mut app, WorkerEvent::CreateAgentFailed("boom".to_string()));
+        assert!(!app.create_agent_in_flight);
+        assert_eq!(app.status.tone(), StatusTone::Error);
+        assert!(app.status.message().contains("boom"));
+
+        app.commit_input = TextInput::new().with_multiline(4);
+        app.commit_input.set_overlay("Generating...");
+        send_event(
+            &mut app,
+            WorkerEvent::CommitMessageGenerated("feat: generated".to_string()),
+        );
+        assert_eq!(app.commit_input.text, "feat: generated");
+        assert!(app.commit_input.overlay().is_none());
+        assert_eq!(app.input_target, InputTarget::CommitMessage);
+        assert_eq!(app.status.tone(), StatusTone::Info);
+        send_event(
+            &mut app,
+            WorkerEvent::CommitMessageFailed("provider error".to_string()),
+        );
+        assert!(app.status.message().contains("provider error"));
+        assert_eq!(app.status.tone(), StatusTone::Error);
+
+        send_event(
+            &mut app,
+            WorkerEvent::ClipboardCopyCompleted {
+                label: "Copied thing.".to_string(),
+                result: Ok(()),
+            },
+        );
+        assert_eq!(app.status.tone(), StatusTone::Info);
+        assert_eq!(app.status.message(), "Copied thing.");
+        send_event(
+            &mut app,
+            WorkerEvent::ClipboardCopyCompleted {
+                label: "Copied thing.".to_string(),
+                result: Err("clipboard down".to_string()),
+            },
+        );
+        assert_eq!(app.status.tone(), StatusTone::Error);
+        assert!(app.status.message().contains("clipboard down"));
+
+        app.force_pushes_in_flight.insert("session-1".to_string());
+        send_event(
+            &mut app,
+            WorkerEvent::PushCompleted {
+                session_id: "session-1".to_string(),
+                branch_name: "branch-session-1".to_string(),
+                force: true,
+                outcome: PushOutcome::Pushed,
+            },
+        );
+        assert!(!app.force_pushes_in_flight.contains("session-1"));
+        assert_eq!(app.status.tone(), StatusTone::Info);
+        send_event(
+            &mut app,
+            WorkerEvent::PushCompleted {
+                session_id: "session-1".to_string(),
+                branch_name: "branch-session-1".to_string(),
+                force: false,
+                outcome: PushOutcome::NeedsForcePush {
+                    remote_ref: "origin/branch-session-1".to_string(),
+                },
+            },
+        );
+        assert_eq!(app.status.tone(), StatusTone::Warning);
+        assert!(app.status.message().contains("Push blocked"));
+        send_event(
+            &mut app,
+            WorkerEvent::PushCompleted {
+                session_id: "session-1".to_string(),
+                branch_name: "branch-session-1".to_string(),
+                force: false,
+                outcome: PushOutcome::Failed("rejected".to_string()),
+            },
+        );
+        assert_eq!(app.status.tone(), StatusTone::Error);
+        assert!(app.status.message().contains("rejected"));
+    }
+
+    #[test]
+    fn drain_events_handles_pull_rebase_and_branch_sync_results() {
+        let mut app = worker_test_app();
+        app.pulls_in_flight.insert("/tmp/demo".to_string());
+        send_event(
+            &mut app,
+            WorkerEvent::PullCompleted {
+                repo_path: "/tmp/demo".to_string(),
+                target: PullTarget::Project {
+                    project_id: "project-1".to_string(),
+                    project_name: "demo".to_string(),
+                    leading_branch: Some("main".to_string()),
+                },
+                result: Ok(Some("feature".to_string())),
+            },
+        );
+        assert!(!app.pulls_in_flight.contains("/tmp/demo"));
+        assert_eq!(app.projects[0].current_branch, "feature");
+        assert_eq!(
+            app.projects[0].branch_status,
+            ProjectBranchStatus::NotLeading
+        );
+        assert!(app.status.message().contains("Refreshed project"));
+
+        app.pulls_in_flight.insert("/tmp/demo".to_string());
+        send_event(
+            &mut app,
+            WorkerEvent::PullCompleted {
+                repo_path: "/tmp/demo".to_string(),
+                target: PullTarget::Project {
+                    project_id: "missing".to_string(),
+                    project_name: "missing".to_string(),
+                    leading_branch: None,
+                },
+                result: Err("network down".to_string()),
+            },
+        );
+        assert_eq!(app.status.tone(), StatusTone::Error);
+        assert!(app.status.message().contains("network down"));
+
+        app.rebases_in_flight.insert("session-1".to_string());
+        app.base_branch_updates.insert(
+            "session-1".to_string(),
+            BaseBranchUpdate {
+                base_ref: "origin/main".to_string(),
+                commits: 2,
+            },
+        );
+        send_event(
+            &mut app,
+            WorkerEvent::RebaseCompleted {
+                session_id: "session-1".to_string(),
+                branch_name: "branch-session-1".to_string(),
+                base_ref: "origin/main".to_string(),
+                needs_force_push: true,
+                result: Ok(()),
+            },
+        );
+        assert!(!app.rebases_in_flight.contains("session-1"));
+        assert!(!app.base_branch_updates.contains_key("session-1"));
+
+        app.rebases_in_flight.insert("session-1".to_string());
+        send_event(
+            &mut app,
+            WorkerEvent::RebaseCompleted {
+                session_id: "session-1".to_string(),
+                branch_name: "branch-session-1".to_string(),
+                base_ref: "origin/main".to_string(),
+                needs_force_push: false,
+                result: Err("conflict".to_string()),
+            },
+        );
+
+        app.sessions[0].title = Some("Old title".to_string());
+        send_event(
+            &mut app,
+            WorkerEvent::BranchRenameCompleted {
+                session_id: "session-1".to_string(),
+                new_branch: "renamed".to_string(),
+                previous_title: Some("Old title".to_string()),
+                result: Ok(()),
+            },
+        );
+        assert_eq!(app.sessions[0].branch_name, "renamed");
+        send_event(
+            &mut app,
+            WorkerEvent::BranchRenameCompleted {
+                session_id: "session-1".to_string(),
+                new_branch: "broken".to_string(),
+                previous_title: Some("Old title".to_string()),
+                result: Err("refused".to_string()),
+            },
+        );
+        assert_eq!(app.sessions[0].title.as_deref(), Some("Old title"));
+        send_event(
+            &mut app,
+            WorkerEvent::BranchSyncReady(vec![(
+                "session-1".to_string(),
+                "synced-branch".to_string(),
+            )]),
+        );
+        assert_eq!(app.sessions[0].branch_name, "synced-branch");
+    }
+
+    #[test]
+    fn drain_events_handles_changed_files_dirty_commands_and_env_persistence() {
+        let mut app = worker_test_app();
+        let watched = WatchedWorktree {
+            session_id: "session-1".to_string(),
+            path: PathBuf::from("/tmp/worktree"),
+            base_ref: "origin/main".to_string(),
+            fetch_branch: "main".to_string(),
+        };
+        *app.watched_worktree.lock().unwrap() = Some(watched.clone());
+        let changed = ChangedFile {
+            status: "M".to_string(),
+            path: "src/lib.rs".to_string(),
+            additions: 3,
+            deletions: 1,
+            binary: false,
+            branch_only: false,
+        };
+        send_event(
+            &mut app,
+            WorkerEvent::ChangedFilesReady {
+                watched: watched.clone(),
+                quiet: false,
+                staged: vec![changed.clone()],
+                unstaged: vec![changed.clone()],
+                base_update: Some(BaseBranchUpdate {
+                    base_ref: "origin/main".to_string(),
+                    commits: 2,
+                }),
+            },
+        );
+        assert_eq!(app.staged_files.len(), 1);
+        assert_eq!(app.unstaged_files.len(), 1);
+        assert!(app.base_branch_updates.contains_key("session-1"));
+        assert!(app.status.message().contains("Changes refreshed"));
+        send_event(
+            &mut app,
+            WorkerEvent::ChangedFilesFailed {
+                watched,
+                quiet: false,
+                message: "git failed".to_string(),
+            },
+        );
+        assert!(!app.base_branch_updates.contains_key("session-1"));
+        assert_eq!(app.status.tone(), StatusTone::Error);
+        assert!(app.status.message().contains("git failed"));
+
+        send_event(
+            &mut app,
+            WorkerEvent::GhStatusChecked(crate::model::GhStatus::NotInstalled),
+        );
+        assert_eq!(app.gh_status, crate::model::GhStatus::NotInstalled);
+
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("A".to_string(), "1".to_string());
+        send_event(
+            &mut app,
+            WorkerEvent::GlobalEnvPersistenceCompleted {
+                env: env.clone(),
+                result: Ok(()),
+            },
+        );
+        assert_eq!(app.config.env, env);
+        assert_eq!(app.status.tone(), StatusTone::Info);
+        send_event(
+            &mut app,
+            WorkerEvent::GlobalEnvPersistenceCompleted {
+                env,
+                result: Err("disk full".to_string()),
+            },
+        );
+        assert_eq!(app.status.tone(), StatusTone::Error);
+        assert!(app.status.message().contains("disk full"));
+
+        send_event(
+            &mut app,
+            WorkerEvent::OpenPathCompleted {
+                target: "startup command log".to_string(),
+                result: Ok(()),
+            },
+        );
+        assert_eq!(app.status.tone(), StatusTone::Info);
+        send_event(
+            &mut app,
+            WorkerEvent::OpenPathCompleted {
+                target: "startup command log".to_string(),
+                result: Err("no opener".to_string()),
+            },
+        );
+        assert_eq!(app.status.tone(), StatusTone::Error);
+        assert!(app.status.message().contains("no opener"));
+    }
 }

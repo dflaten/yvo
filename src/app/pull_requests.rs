@@ -781,12 +781,10 @@ impl App {
     /// Resolve parent PRs that are not attached to any yvo session yet. This is
     /// what makes stacks created by other tools (or on branches without an
     /// agent) show up automatically.
-    pub(crate) fn spawn_missing_base_pr_lookups(&mut self) {
-        if !self.github_integration_enabled
-            || !matches!(self.gh_status, crate::model::GhStatus::Available)
-        {
-            return;
-        }
+    /// Candidate `(host, owner_repo, base_ref)` slots whose parent PR is not
+    /// known locally yet. Extracted from `spawn_missing_base_pr_lookups` so the
+    /// default-base, cache, and rate-limit rules are testable without threads.
+    fn missing_base_pr_lookup_slots(&self, now: Instant) -> Vec<(String, String, String)> {
         let mut known_heads = HashSet::new();
         for pr in self.pull_requests.values() {
             if !pr.head_ref.trim().is_empty() {
@@ -809,7 +807,6 @@ impl App {
             }
         }
 
-        let now = Instant::now();
         let mut lookups = Vec::new();
         for pr in self.pull_requests.values() {
             let base = pr.base_ref.trim();
@@ -835,6 +832,17 @@ impl App {
                 break;
             }
         }
+        lookups
+    }
+
+    pub(crate) fn spawn_missing_base_pr_lookups(&mut self) {
+        if !self.github_integration_enabled
+            || !matches!(self.gh_status, crate::model::GhStatus::Available)
+        {
+            return;
+        }
+        let now = Instant::now();
+        let lookups = self.missing_base_pr_lookup_slots(now);
 
         for (host, owner_repo, base) in lookups {
             self.pr_base_lookups
@@ -867,5 +875,376 @@ impl App {
             self.spawn_refs_watcher();
         }
         self.spawn_missing_base_pr_lookups();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::test_support::{new_test_app, test_bindings, test_project, test_session};
+    use crate::clipboard::Clipboard;
+    use crate::ipc::{CONTROL_PROTOCOL, ControlCommand, ControlRequest, IncomingControlRequest};
+    use crate::model::{GhStatus, PrLinkSource};
+    use crate::storage::StoredPullRequest;
+
+    fn sample_pr(number: u64, head_ref: &str, base_ref: &str) -> PrInfo {
+        PrInfo {
+            number,
+            state: PrState::Open,
+            title: format!("PR {number}"),
+            host: "github.com".to_string(),
+            owner_repo: "owner/repo".to_string(),
+            url: format!("https://github.com/owner/repo/pull/{number}"),
+            is_draft: false,
+            head_ref: head_ref.to_string(),
+            base_ref: base_ref.to_string(),
+            head_repo: String::new(),
+        }
+    }
+
+    fn app_with_pr() -> (App, PrKey) {
+        let project = test_project("project-1", "demo", "/tmp/project");
+        let session = test_session("s1", "project-1", "/tmp/worktree");
+        let mut app = new_test_app(test_bindings(), vec![project], vec![session]);
+        app.github_integration_enabled = true;
+        let info = sample_pr(7, "branch-s1", "main");
+        let key = info.key();
+        app.pull_requests.insert(key.clone(), info);
+        app.pr_links.insert(
+            "s1".to_string(),
+            vec![StoredPrLink {
+                session_id: "s1".to_string(),
+                key: key.clone(),
+                source: PrLinkSource::Discovered,
+            }],
+        );
+        app.rebuild_current_pr_statuses();
+        app.rebuild_left_items();
+        app.select_left_target(&LeftSelectionTarget::Session("s1".to_string()));
+        app.select_current_pr_row();
+        (app, key)
+    }
+
+    fn send_control(app: &mut App, command: ControlCommand) -> ControlResponse {
+        let (tx, rx) = mpsc::channel();
+        app.handle_control_request(IncomingControlRequest {
+            request: ControlRequest {
+                protocol: CONTROL_PROTOCOL,
+                command,
+            },
+            respond: tx,
+        });
+        rx.try_recv().expect("synchronous control response")
+    }
+
+    #[test]
+    fn stored_and_info_conversions_preserve_identity_and_fallback_url() {
+        let stored = StoredPullRequest {
+            host: " GitHub.COM ".to_string(),
+            owner_repo: " Owner/Repo ".to_string(),
+            number: 12,
+            state: "OPEN".to_string(),
+            is_draft: true,
+            title: "Title".to_string(),
+            url: "   ".to_string(),
+            head_ref: "feature".to_string(),
+            base_ref: "main".to_string(),
+            head_repo: "fork".to_string(),
+        };
+        let info = App::pr_info_from_stored(&stored).expect("stored PR parses");
+        assert_eq!(info.key(), PrKey::new("github.com", "owner/repo", 12));
+        assert_eq!(info.state, PrState::Open);
+        assert!(info.is_draft);
+        assert_eq!(info.head_repo, "fork");
+        assert_eq!(info.url, "https:// GitHub.COM / Owner/Repo /pull/12");
+
+        let normalized = App::stored_from_pr(&info);
+        assert_eq!(normalized.host, "github.com");
+        assert_eq!(normalized.owner_repo, "owner/repo");
+        assert_eq!(normalized.state, "OPEN");
+        assert_eq!(normalized.title, "Title");
+
+        let mut invalid = stored;
+        invalid.state = "UNKNOWN".to_string();
+        assert!(App::pr_info_from_stored(&invalid).is_none());
+    }
+
+    #[test]
+    fn reload_pr_state_when_integration_disabled_clears_cache() {
+        let (mut app, key) = app_with_pr();
+        assert!(app.pull_requests.contains_key(&key));
+        app.github_integration_enabled = false;
+        app.reload_pull_request_state();
+        assert!(app.pull_requests.is_empty());
+        assert!(app.pr_links.is_empty());
+        assert!(app.pr_stacks.is_empty());
+        assert!(app.pr_statuses.is_empty());
+        assert_eq!(app.pr_index, 0);
+
+        app.activate_github_integration();
+        app.pr_sync_enabled.store(true, Ordering::Relaxed);
+        app.activate_github_integration();
+        assert!(!app.pr_sync_enabled.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn missing_base_pr_lookup_slots_skip_defaults_known_heads_and_cached_slots() {
+        let (mut app, _key) = app_with_pr();
+        app.projects[0].leading_branch = Some("release".to_string());
+        let now = Instant::now();
+
+        // The existing PR's base is a default branch (`main`); nothing to look up.
+        assert!(app.missing_base_pr_lookup_slots(now).is_empty());
+
+        app.pull_requests.insert(
+            PrKey::new("github.com", "owner/repo", 8),
+            sample_pr(8, "feature-b", "feature-a"),
+        );
+        let slots = app.missing_base_pr_lookup_slots(now);
+        assert_eq!(
+            slots,
+            vec![(
+                "github.com".to_string(),
+                "owner/repo".to_string(),
+                "feature-a".to_string()
+            )]
+        );
+
+        // A known head branch satisfies the base; no lookup is needed.
+        app.pull_requests.insert(
+            PrKey::new("github.com", "owner/repo", 9),
+            sample_pr(9, "feature-a", "main"),
+        );
+        assert!(app.missing_base_pr_lookup_slots(now).is_empty());
+
+        // In-flight and recently checked slots are skipped.
+        app.pull_requests
+            .remove(&PrKey::new("github.com", "owner/repo", 9));
+        let slot = (
+            "github.com".to_string(),
+            "owner/repo".to_string(),
+            "feature-a".to_string(),
+        );
+        app.pr_base_lookups.insert(slot.clone());
+        assert!(app.missing_base_pr_lookup_slots(now).is_empty());
+        app.pr_base_lookups.clear();
+        app.pr_base_last_checked.insert(slot.clone(), now);
+        assert!(app.missing_base_pr_lookup_slots(now).is_empty());
+        // Once the cache is stale enough, the slot is eligible again.
+        assert_eq!(
+            app.missing_base_pr_lookup_slots(now + Duration::from_secs(601)),
+            vec![slot.clone()]
+        );
+
+        // Empty base refs and project leading branches are skipped.
+        let mut empty_base = sample_pr(10, "feature-c", "  ");
+        empty_base.base_ref = "  ".to_string();
+        app.pull_requests
+            .insert(PrKey::new("github.com", "owner/repo", 10), empty_base);
+        let mut leading_base = sample_pr(11, "feature-d", "release");
+        leading_base.base_ref = "release".to_string();
+        app.pull_requests
+            .insert(PrKey::new("github.com", "owner/repo", 11), leading_base);
+        assert_eq!(
+            app.missing_base_pr_lookup_slots(now + Duration::from_secs(601)),
+            vec![slot]
+        );
+
+        // At most six candidate slots are returned per pass.
+        app.pr_base_last_checked.clear();
+        for number in 20..30 {
+            app.pull_requests.insert(
+                PrKey::new("github.com", "owner/repo", number),
+                sample_pr(number, &format!("head-{number}"), &format!("base-{number}")),
+            );
+        }
+        assert_eq!(app.missing_base_pr_lookup_slots(now).len(), 6);
+    }
+
+    #[test]
+    fn spawn_missing_base_lookups_is_a_noop_when_disabled_or_gh_unavailable() {
+        let (mut app, _key) = app_with_pr();
+        app.pull_requests.insert(
+            PrKey::new("github.com", "owner/repo", 8),
+            sample_pr(8, "b", "feature-a"),
+        );
+        app.github_integration_enabled = false;
+        app.gh_status = GhStatus::Available;
+        app.spawn_missing_base_pr_lookups();
+        assert!(app.pr_base_lookups.is_empty());
+
+        app.github_integration_enabled = true;
+        app.gh_status = GhStatus::NotInstalled;
+        app.spawn_missing_base_pr_lookups();
+        assert!(app.pr_base_lookups.is_empty());
+    }
+
+    #[test]
+    fn pull_requests_response_handles_missing_sessions_and_archived_sessions() {
+        let (mut app, _key) = app_with_pr();
+        let response = app.pull_requests_response(None);
+        assert_eq!(response.code.as_deref(), Some("invalid_source"));
+        let response = app.pull_requests_response(Some("ghost"));
+        assert_eq!(response.code.as_deref(), Some("invalid_source"));
+
+        let mut archived = app.sessions[0].clone();
+        archived.id = "archived-1".to_string();
+        app.sessions[0].id = "other".to_string();
+        let key = app.pull_requests.keys().next().unwrap().clone();
+        app.pr_links.clear();
+        app.pr_links.insert(
+            "archived-1".to_string(),
+            vec![StoredPrLink {
+                session_id: "archived-1".to_string(),
+                key,
+                source: PrLinkSource::Discovered,
+            }],
+        );
+        app.archived_sessions.push(archived);
+        let response = app.pull_requests_response(Some("archived-1"));
+        assert!(response.ok, "response: {response:?}");
+        assert_eq!(response.pull_requests.len(), 1);
+        assert_eq!(response.pull_requests[0].session_id, "archived-1");
+
+        let response = send_control(
+            &mut app,
+            ControlCommand::PullRequests {
+                source_session_id: Some("archived-1".to_string()),
+            },
+        );
+        assert!(response.ok);
+        assert_eq!(response.pull_requests.len(), 1);
+    }
+
+    #[test]
+    fn pr_actions_report_missing_selection_and_copy_selected_url() {
+        let project = test_project("project-1", "demo", "/tmp/project");
+        let session = test_session("s1", "project-1", "/tmp/worktree");
+        let mut app = new_test_app(test_bindings(), vec![project], vec![session]);
+        app.github_integration_enabled = true;
+        assert!(app.open_selected_pr_in_browser().is_ok());
+        assert_eq!(app.status.tone(), StatusTone::Warning);
+        assert!(app.copy_selected_pr_url().is_ok());
+        assert_eq!(app.status.tone(), StatusTone::Warning);
+        assert!(app.go_to_selected_pr_agent().is_ok());
+        assert_eq!(app.status.tone(), StatusTone::Warning);
+
+        let (mut app, _key) = app_with_pr();
+        let (worker_tx, worker_rx) = mpsc::channel();
+        app.worker_tx = worker_tx;
+        app.clipboard = Clipboard::from_fn(|text| {
+            assert_eq!(text, "https://github.com/owner/repo/pull/7");
+            Ok(())
+        });
+        app.copy_selected_pr_url().expect("copy PR URL");
+        let event = worker_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("clipboard event");
+        match event {
+            WorkerEvent::ClipboardCopyCompleted { label, result } => {
+                assert_eq!(label, "Copied PR owner/repo#7.");
+                assert!(result.is_ok());
+            }
+            _ => panic!("unexpected event"),
+        }
+    }
+
+    #[test]
+    fn go_to_selected_pr_agent_selects_the_owning_session() {
+        let (mut app, _key) = app_with_pr();
+        app.focus = FocusPane::Center;
+        app.left_section = crate::app::LeftSection::Terminals;
+        app.go_to_selected_pr_agent().expect("jump to agent");
+        assert_eq!(app.focus, FocusPane::Left);
+        assert_eq!(app.left_section, crate::app::LeftSection::Projects);
+        assert_eq!(app.selected_session().map(|s| s.id.as_str()), Some("s1"));
+        assert!(app.status.message().contains("Switched to related agent"));
+    }
+
+    #[test]
+    fn manual_stack_parent_rejects_cycles_and_clear_removes_the_edge() {
+        let (mut app, _key) = app_with_pr();
+        let first = PrKey::new("github.com", "owner/repo", 1);
+        let second = PrKey::new("github.com", "owner/repo", 2);
+        let third = PrKey::new("github.com", "owner/repo", 3);
+        assert!(
+            app.set_manual_pr_stack_parent(&first, &first)
+                .unwrap_err()
+                .to_string()
+                .contains("cannot be its own stack parent")
+        );
+        app.set_manual_pr_stack_parent(&second, &first).unwrap();
+        app.set_manual_pr_stack_parent(&third, &second).unwrap();
+        assert!(
+            app.set_manual_pr_stack_parent(&first, &third)
+                .unwrap_err()
+                .to_string()
+                .contains("cycle")
+        );
+        assert_eq!(app.pr_stacks.get(&second).unwrap().parent, first);
+        assert_eq!(app.pr_stacks.get(&third).unwrap().parent, second);
+
+        app.clear_manual_pr_stack_parent(&third).unwrap();
+        assert!(!app.pr_stacks.contains_key(&third));
+        assert!(
+            app.session_store
+                .load_pr_stacks()
+                .unwrap()
+                .iter()
+                .all(|edge| edge.child != third)
+        );
+    }
+
+    #[test]
+    fn reconcile_keeps_historical_merged_parent_edge_and_skips_cycles() {
+        let (mut app, _key) = app_with_pr();
+        let parent = PrKey::new("github.com", "owner/repo", 1);
+        let child = PrKey::new("github.com", "owner/repo", 2);
+        let mut parent_info = sample_pr(1, "feature-a", "main");
+        parent_info.state = PrState::Merged;
+        parent_info.host = "github.com".to_string();
+        parent_info.owner_repo = "owner/repo".to_string();
+        app.pull_requests.insert(parent.clone(), parent_info);
+        let mut child_info = sample_pr(2, "feature-b", "main");
+        child_info.host = "github.com".to_string();
+        child_info.owner_repo = "owner/repo".to_string();
+        app.pull_requests.insert(child.clone(), child_info);
+        app.pr_stacks.insert(
+            child.clone(),
+            PrStackEdge {
+                child: child.clone(),
+                parent: parent.clone(),
+                source: PrRelationSource::Detected,
+            },
+        );
+        app.session_store
+            .upsert_pr_stack(&child, &parent, PrRelationSource::Detected)
+            .unwrap();
+        app.reconcile_pr_stacks();
+        assert_eq!(app.pr_stacks.get(&child).unwrap().parent, parent);
+
+        // A pair of PRs whose base/head refs point at each other must not
+        // persist a cyclic detected stack edge.
+        let a = PrKey::new("github.com", "owner/repo", 10);
+        let b = PrKey::new("github.com", "owner/repo", 11);
+        let mut info_a = sample_pr(10, "a", "b");
+        info_a.host = "github.com".to_string();
+        info_a.owner_repo = "owner/repo".to_string();
+        let mut info_b = sample_pr(11, "b", "a");
+        info_b.host = "github.com".to_string();
+        info_b.owner_repo = "owner/repo".to_string();
+        app.pull_requests.insert(a.clone(), info_a);
+        app.pull_requests.insert(b.clone(), info_b);
+        app.pr_stacks.insert(
+            b.clone(),
+            PrStackEdge {
+                child: b.clone(),
+                parent: a.clone(),
+                source: PrRelationSource::Detected,
+            },
+        );
+        app.reconcile_pr_stacks();
+        // Neither cyclic edge is newly written on top of the existing one.
+        assert!(app.pr_stacks.get(&a).is_none_or(|edge| edge.parent != b));
     }
 }

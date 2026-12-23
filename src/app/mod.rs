@@ -307,6 +307,9 @@ pub struct App {
     /// automatically on drop (including crashes), so there is nothing to
     /// clean up on exit.
     _single_instance_lock: SingleInstanceLock,
+    /// Keeps test temp directories alive for the lifetime of a test `App`.
+    #[cfg(test)]
+    _test_tempdir: Option<tempfile::TempDir>,
 }
 
 /// Snapshot of session data shared with the branch-sync background worker.
@@ -824,7 +827,7 @@ pub(crate) struct ResolvedPullRequest {
     pub(crate) base_ref_name: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PullRequestPromptPurpose {
     NewAgent,
     LinkStackParent { child: crate::model::PrKey },
@@ -2567,6 +2570,8 @@ mod pull_requests;
 mod render;
 mod sessions;
 mod terminal_links;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub(crate) mod text_input;
 mod workers;
 
@@ -2804,6 +2809,8 @@ impl App {
             terminal_selection_text: None,
             startup_log_selection: None,
             _single_instance_lock: single_instance_lock,
+            #[cfg(test)]
+            _test_tempdir: None,
         };
         app.restore_sessions();
         app.reconcile_delegations_after_restore();
@@ -6564,5 +6571,147 @@ leading_branch = "main"
         assert!(sel.contains(4, 5));
         assert!(!sel.contains(2, 9));
         assert!(!sel.contains(4, 6));
+    }
+    #[test]
+    fn bootstrap_with_lock_creates_config_and_starting_project() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("yvo");
+        fs::create_dir_all(&root).expect("root dir");
+        let paths = YvoPaths {
+            config_path: root.join("config.toml"),
+            sessions_db_path: root.join("sessions.sqlite3"),
+            worktrees_root: root.join("worktrees"),
+            control_socket_path: root.join("yvo.sock"),
+            lock_path: root.join("yvo.lock"),
+            root: root.clone(),
+        };
+        let lock = SingleInstanceLock::acquire(&paths.lock_path).expect("lock");
+        let app = App::bootstrap_with_lock(paths.clone(), lock).expect("bootstrap");
+        assert!(paths.config_path.exists());
+        assert!(paths.sessions_db_path.exists());
+        assert!(app.projects.iter().any(|project| project.is_starting()));
+        assert!(app.groups.is_empty());
+        assert_eq!(app.status.tone(), StatusTone::Info);
+        assert!(app.status.message().contains("add a project"));
+    }
+
+    #[test]
+    fn execute_command_handles_toggles_help_debug_and_unknown_commands() {
+        let project = crate::app::test_support::test_project("project-1", "demo", "/tmp/demo");
+        let mut first = crate::app::test_support::test_session("b", "project-1", "/tmp/b");
+        let mut second = crate::app::test_support::test_session("a", "project-1", "/tmp/a");
+        first.updated_at = Utc::now() - chrono::Duration::seconds(10);
+        second.updated_at = Utc::now();
+        first.created_at = Utc::now();
+        second.created_at = Utc::now() - chrono::Duration::seconds(10);
+        let mut app = crate::app::test_support::new_test_app(
+            crate::app::test_support::test_bindings(),
+            vec![project],
+            vec![first, second],
+        );
+
+        app.execute_command("sort-agents-by-updated".to_string())
+            .unwrap();
+        assert_eq!(app.sessions[0].id, "a");
+        assert!(app.status.message().contains("most recently updated"));
+        app.execute_command("sort-agents-by-created".to_string())
+            .unwrap();
+        assert_eq!(app.sessions[0].id, "b");
+        assert!(app.status.message().contains("creation date"));
+        app.execute_command("sort-agents-by-name".to_string())
+            .unwrap();
+        assert_eq!(app.sessions[0].id, "a");
+        assert!(app.status.message().contains("alphabetically"));
+
+        app.execute_command("help".to_string()).unwrap();
+        assert_eq!(app.help_scroll, Some(0));
+        app.execute_command("toggle-sidebar".to_string()).unwrap();
+        assert!(app.left_collapsed);
+        app.execute_command("toggle-sidebar".to_string()).unwrap();
+        assert!(!app.left_collapsed);
+
+        app.focus = FocusPane::Files;
+        app.execute_command("toggle-git-pane".to_string()).unwrap();
+        assert!(app.right_collapsed);
+        assert_eq!(app.focus, FocusPane::Center);
+        app.execute_command("toggle-git-pane".to_string()).unwrap();
+        assert!(!app.right_collapsed);
+
+        app.execute_command("force-redraw".to_string()).unwrap();
+        assert!(app.force_redraw);
+        app.execute_command("input-debugging".to_string()).unwrap();
+        assert!(matches!(app.prompt, PromptState::DebugInput { .. }));
+        app.prompt = PromptState::None;
+        app.execute_command("edit-macros".to_string()).unwrap();
+        assert!(matches!(app.prompt, PromptState::EditMacros { .. }));
+        app.prompt = PromptState::None;
+        app.execute_command("configure-global-env".to_string())
+            .unwrap();
+        assert!(matches!(app.prompt, PromptState::ConfigureGlobalEnv { .. }));
+        app.prompt = PromptState::None;
+
+        app.execute_command("toggle-diff-line-numbers".to_string())
+            .unwrap();
+        assert!(app.show_diff_line_numbers);
+        app.execute_command("toggle-diff-line-numbers".to_string())
+            .unwrap();
+        assert!(!app.show_diff_line_numbers);
+
+        let before_random = app.config.defaults.enable_randomized_pet_name_by_default;
+        app.execute_command("toggle-randomized-pet-name-default".to_string())
+            .unwrap();
+        assert_ne!(
+            app.config.defaults.enable_randomized_pet_name_by_default,
+            before_random
+        );
+
+        let before_banner = app.pr_banner_at_bottom;
+        app.execute_command("toggle-pr-banner-position".to_string())
+            .unwrap();
+        assert_ne!(app.pr_banner_at_bottom, before_banner);
+
+        app.execute_command("".to_string()).unwrap();
+        app.execute_command("not-a-real-command".to_string())
+            .unwrap();
+        assert_eq!(app.status.tone(), StatusTone::Error);
+        assert!(app.status.message().contains("Unknown command"));
+    }
+
+    #[test]
+    fn filtered_macros_prioritizes_name_then_description_then_text() {
+        let mut app = crate::app::test_support::new_test_app(
+            crate::app::test_support::test_bindings(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let entry = |text: &str, description: &str| crate::config::MacroEntry {
+            text: text.to_string(),
+            description: description.to_string(),
+            surface: MacroSurface::Agent,
+            submit: false,
+            focus_on_launch: None,
+            ask_name: false,
+        };
+        app.config
+            .macros
+            .entries
+            .insert("name-match".to_string(), entry("nothing", "nothing"));
+        app.config
+            .macros
+            .entries
+            .insert("other".to_string(), entry("no", "description match"));
+        app.config
+            .macros
+            .entries
+            .insert("third".to_string(), entry("text match only", "none"));
+
+        let names = app
+            .filtered_macros("match")
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["name-match", "other", "third"]);
+        assert_eq!(app.filtered_macros("  ").len(), 3);
+        assert!(app.filtered_macros("missing").is_empty());
     }
 }

@@ -2699,6 +2699,65 @@ mod tests {
     }
 
     #[test]
+    fn default_binding_table_maps_expected_actions_to_scopes() {
+        let bindings = default_bindings();
+        let plain = |ch: char| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
+        let ctrl = |ch: char| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
+
+        assert_eq!(
+            bindings.lookup(&plain('e'), BindingScope::Left),
+            Some(Action::RenameSession)
+        );
+        assert_eq!(
+            bindings.lookup(&plain('e'), BindingScope::Center),
+            Some(Action::RenameSession)
+        );
+        assert_eq!(
+            bindings.lookup(&ctrl('r'), BindingScope::Global),
+            Some(Action::RebaseCurrentBranch)
+        );
+        assert_eq!(
+            bindings.lookup(&ctrl('\\'), BindingScope::Center),
+            Some(Action::OpenMacroBar)
+        );
+        assert_eq!(bindings.lookup(&ctrl('\\'), BindingScope::Global), None);
+        assert_eq!(
+            bindings.lookup(&plain('p'), BindingScope::Center),
+            Some(Action::OpenCurrentPullRequest)
+        );
+        for scope in [
+            BindingScope::Left,
+            BindingScope::Files,
+            BindingScope::Interactive,
+        ] {
+            assert_ne!(
+                bindings.lookup(&plain('p'), scope),
+                Some(Action::OpenCurrentPullRequest)
+            );
+        }
+        assert_eq!(
+            bindings.lookup(&plain('t'), BindingScope::Left),
+            Some(Action::ShowTerminal)
+        );
+        assert_eq!(
+            bindings.lookup(&plain('f'), BindingScope::Left),
+            Some(Action::ForkAgent)
+        );
+        assert_eq!(
+            bindings.lookup(&plain('/'), BindingScope::Files),
+            Some(Action::SearchFiles)
+        );
+        assert_eq!(
+            bindings.lookup(&plain('/'), BindingScope::Left),
+            Some(Action::SearchProjects)
+        );
+        assert_eq!(
+            bindings.lookup(&plain('n'), BindingScope::Files),
+            Some(Action::SearchNext)
+        );
+    }
+
+    #[test]
     fn lookup_finds_action_in_correct_scope() {
         let bindings = default_bindings();
         let key = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE);
@@ -2707,20 +2766,6 @@ mod tests {
             Some(Action::MoveDown)
         );
         assert_eq!(bindings.lookup(&key, BindingScope::Center), None);
-    }
-
-    #[test]
-    fn rename_session_available_in_left_and_center() {
-        let bindings = default_bindings();
-        let key = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE);
-        assert_eq!(
-            bindings.lookup(&key, BindingScope::Left),
-            Some(Action::RenameSession)
-        );
-        assert_eq!(
-            bindings.lookup(&key, BindingScope::Center),
-            Some(Action::RenameSession)
-        );
     }
 
     #[test]
@@ -2738,27 +2783,6 @@ mod tests {
             bindings.lookup(&key, BindingScope::Global),
             Some(Action::OpenPalette)
         );
-    }
-
-    #[test]
-    fn global_scope_resolves_ctrl_r_to_rebase_current_branch() {
-        let bindings = default_bindings();
-        let key = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL);
-        assert_eq!(
-            bindings.lookup(&key, BindingScope::Global),
-            Some(Action::RebaseCurrentBranch)
-        );
-    }
-
-    #[test]
-    fn open_macro_bar_is_center_scoped() {
-        let bindings = default_bindings();
-        let key = KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL);
-        assert_eq!(
-            bindings.lookup(&key, BindingScope::Center),
-            Some(Action::OpenMacroBar)
-        );
-        assert_eq!(bindings.lookup(&key, BindingScope::Global), None);
     }
 
     #[test]
@@ -2814,29 +2838,6 @@ mod tests {
         let move_hint = hints.iter().find(|(_, desc)| *desc == "Move");
         assert!(move_hint.is_some());
         assert_eq!(move_hint.unwrap().0, "j/k");
-    }
-
-    #[test]
-    fn open_current_pr_key_is_center_pane_only() {
-        let bindings = default_bindings();
-        let key = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE);
-
-        assert_eq!(
-            bindings.lookup(&key, BindingScope::Center),
-            Some(Action::OpenCurrentPullRequest)
-        );
-        assert_ne!(
-            bindings.lookup(&key, BindingScope::Left),
-            Some(Action::OpenCurrentPullRequest)
-        );
-        assert_ne!(
-            bindings.lookup(&key, BindingScope::Files),
-            Some(Action::OpenCurrentPullRequest)
-        );
-        assert_ne!(
-            bindings.lookup(&key, BindingScope::Interactive),
-            Some(Action::OpenCurrentPullRequest)
-        );
     }
 
     #[test]
@@ -3090,25 +3091,6 @@ mod tests {
     }
 
     #[test]
-    fn left_scope_resolves_t_to_show_terminal() {
-        let bindings = default_bindings();
-        let t = KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE);
-        assert_eq!(
-            bindings.lookup(&t, BindingScope::Left),
-            Some(Action::ShowTerminal)
-        );
-    }
-
-    #[test]
-    fn left_scope_resolves_f_to_fork_agent() {
-        let bindings = default_bindings();
-        let f = KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE);
-        assert_eq!(
-            bindings.lookup(&f, BindingScope::Left),
-            Some(Action::ForkAgent)
-        );
-    }
-    #[test]
     fn every_action_has_config_name() {
         // Ensure no action panics when asked for config_name
         for def in BINDING_DEFS {
@@ -3177,36 +3159,6 @@ mod tests {
     }
 
     #[test]
-    fn files_scope_resolves_slash_to_search_toggle() {
-        let bindings = default_bindings();
-        let slash = KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE);
-        assert_eq!(
-            bindings.lookup(&slash, BindingScope::Files),
-            Some(Action::SearchFiles)
-        );
-    }
-
-    #[test]
-    fn left_scope_resolves_slash_to_search_projects() {
-        let bindings = default_bindings();
-        let slash = KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE);
-        assert_eq!(
-            bindings.lookup(&slash, BindingScope::Left),
-            Some(Action::SearchProjects)
-        );
-    }
-
-    #[test]
-    fn files_scope_resolves_n_to_search_next() {
-        let bindings = default_bindings();
-        let n = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE);
-        assert_eq!(
-            bindings.lookup(&n, BindingScope::Files),
-            Some(Action::SearchNext)
-        );
-    }
-
-    #[test]
     fn every_keyed_binding_has_help_entry() {
         // Every BindingDef that has keys assigned should have a help entry,
         // so it appears in the help overlay. MoveUp is the sole exception
@@ -3226,31 +3178,15 @@ mod tests {
     // ── normalize_key_string tests ──────────────────────────────────────
 
     #[test]
-    fn normalize_key_string_bare_uppercase() {
+    fn normalize_key_string_covers_bare_letters_modifiers_and_special_keys() {
         assert_eq!(normalize_key_string("P"), "shift-p");
         assert_eq!(normalize_key_string("G"), "shift-g");
         assert_eq!(normalize_key_string("A"), "shift-a");
-    }
-
-    #[test]
-    fn normalize_key_string_lowercase_unchanged() {
         assert_eq!(normalize_key_string("p"), "p");
         assert_eq!(normalize_key_string("j"), "j");
-    }
-
-    #[test]
-    fn normalize_key_string_modifier_combo_unchanged() {
         assert_eq!(normalize_key_string("ctrl-p"), "ctrl-p");
         assert_eq!(normalize_key_string("ctrl-shift-p"), "ctrl-shift-p");
-    }
-
-    #[test]
-    fn normalize_key_string_shift_letter_unchanged() {
         assert_eq!(normalize_key_string("shift-p"), "shift-p");
-    }
-
-    #[test]
-    fn normalize_key_string_special_keys_unchanged() {
         assert_eq!(normalize_key_string("enter"), "enter");
         assert_eq!(normalize_key_string("space"), "space");
         assert_eq!(normalize_key_string("tab"), "tab");
