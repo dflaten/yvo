@@ -633,3 +633,395 @@ impl ChangedFile {
         self.branch_only
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_session() -> AgentSession {
+        let now = Utc::now();
+        AgentSession {
+            id: "session-1".to_string(),
+            project_id: "project-1".to_string(),
+            project_path: Some("/tmp/project".to_string()),
+            provider: ProviderKind::new("codex"),
+            source_branch: "main".to_string(),
+            branch_name: "agent-branch".to_string(),
+            worktree_path: "/tmp/worktree".to_string(),
+            title: None,
+            role: AgentRole::Worker,
+            launch_mode: None,
+            started_providers: Vec::new(),
+            provider_session_ids: BTreeMap::new(),
+            desired_running: false,
+            auto_reopen_enabled: true,
+            status: SessionStatus::Detached,
+            group_id: None,
+            parent_session_id: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn sample_delegation() -> Delegation {
+        let now = Utc::now();
+        Delegation {
+            id: "delegation-1".to_string(),
+            group_id: "group-1".to_string(),
+            parent_session_id: "parent-1".to_string(),
+            child_session_id: Some("child-1".to_string()),
+            depth: 1,
+            iteration: 1,
+            title: "Fix the thing".to_string(),
+            request_key: None,
+            brief_path: "/tmp/brief.md".to_string(),
+            project_id: None,
+            repo_path: None,
+            base_mode: BaseMode::Leading,
+            base_ref: None,
+            base_label: None,
+            requested_name: None,
+            provider: None,
+            launch_mode: None,
+            state: DelegationState::Queued,
+            state_reason: None,
+            result_id: None,
+            result_status: None,
+            result_summary: None,
+            result_path: None,
+            error: None,
+            created_at: now,
+            updated_at: now,
+            started_at: None,
+            finished_at: None,
+            integrated_at: None,
+            integration_commit: None,
+        }
+    }
+
+    fn pr_info(state: PrState, is_draft: bool) -> PrInfo {
+        PrInfo {
+            number: 7,
+            state,
+            title: "PR".to_string(),
+            host: "GitHub.COM".to_string(),
+            owner_repo: "Owner/Repo".to_string(),
+            url: "https://example.test/pr/7".to_string(),
+            is_draft,
+            head_ref: "feature".to_string(),
+            base_ref: "main".to_string(),
+            head_repo: String::new(),
+        }
+    }
+
+    #[test]
+    fn pr_key_lowercases_and_trims_identity_fields() {
+        let key = PrKey::new(" GitHub.COM ", " Owner/Repo ", 42);
+        assert_eq!(key.host, "github.com");
+        assert_eq!(key.owner_repo, "owner/repo");
+        assert_eq!(key.number, 42);
+        assert_eq!(key, PrKey::new("github.com", "owner/repo", 42));
+    }
+
+    #[test]
+    fn pr_state_and_link_sources_round_trip_database_strings() {
+        for state in [PrState::Open, PrState::Merged, PrState::Closed] {
+            assert_eq!(PrState::from_db_str(state.as_db_str()), Some(state));
+        }
+        assert_eq!(PrState::from_db_str("open"), None);
+        assert_eq!(PrState::from_db_str("UNKNOWN"), None);
+
+        for source in [
+            PrLinkSource::Discovered,
+            PrLinkSource::Created,
+            PrLinkSource::Imported,
+            PrLinkSource::Manual,
+        ] {
+            assert_eq!(PrLinkSource::from_db_str(source.as_db_str()), source);
+        }
+        assert_eq!(
+            PrLinkSource::from_db_str("lowercase"),
+            PrLinkSource::Discovered
+        );
+
+        for source in [PrRelationSource::Detected, PrRelationSource::Manual] {
+            assert_eq!(PrRelationSource::from_db_str(source.as_db_str()), source);
+        }
+        assert_eq!(
+            PrRelationSource::from_db_str("anything-else"),
+            PrRelationSource::Detected
+        );
+    }
+
+    #[test]
+    fn pr_info_state_rank_prefers_open_prs_then_merged_then_closed() {
+        assert_eq!(pr_info(PrState::Open, false).state_rank(), 4);
+        assert_eq!(pr_info(PrState::Open, true).state_rank(), 3);
+        assert_eq!(pr_info(PrState::Merged, false).state_rank(), 2);
+        assert_eq!(pr_info(PrState::Closed, false).state_rank(), 1);
+
+        let info = pr_info(PrState::Open, false);
+        assert_eq!(info.key(), PrKey::new("github.com", "owner/repo", 7));
+    }
+
+    #[test]
+    fn project_and_session_status_helpers() {
+        let mut project = Project {
+            id: STARTING_PROJECT_ID.to_string(),
+            name: STARTING_PROJECT_NAME.to_string(),
+            path: "/tmp/starting".to_string(),
+            explicit_default_provider: None,
+            default_provider: ProviderKind::new("codex"),
+            leading_branch: None,
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: BTreeMap::new(),
+            current_branch: String::new(),
+            branch_status: ProjectBranchStatus::Unknown,
+            path_missing: false,
+        };
+        assert!(project.is_starting());
+        project.id = "project-1".to_string();
+        assert!(!project.is_starting());
+
+        for status in [
+            SessionStatus::Active,
+            SessionStatus::Detached,
+            SessionStatus::Exited,
+        ] {
+            assert_eq!(SessionStatus::from_str(status.as_str()), status);
+        }
+        assert_eq!(SessionStatus::from_str("unknown"), SessionStatus::Detached);
+
+        assert!(CompanionTerminalStatus::Running.is_running());
+        assert!(!CompanionTerminalStatus::NotLaunched.is_running());
+        assert!(!CompanionTerminalStatus::Exited.is_running());
+    }
+
+    #[test]
+    fn agent_group_new_populates_identity_and_timestamps() {
+        let group = AgentGroup::new("Mission".to_string(), Some("origin".to_string()));
+        assert!(!group.id.is_empty());
+        assert_eq!(group.label, "Mission");
+        assert_eq!(group.origin_session_id.as_deref(), Some("origin"));
+        assert_eq!(group.created_at, group.updated_at);
+    }
+
+    #[test]
+    fn agent_role_round_trips_and_defaults_to_worker() {
+        let session = sample_session();
+        assert_eq!(session.provider, ProviderKind::new("codex"));
+        assert_eq!(ProviderKind::from_str("claude").as_str(), "claude");
+        assert_eq!(
+            ProviderKind::from_str("claude"),
+            ProviderKind::new("claude")
+        );
+
+        assert_eq!(AgentRole::Worker.as_str(), "worker");
+        assert_eq!(AgentRole::Orchestrator.as_str(), "orchestrator");
+        assert_eq!(
+            AgentRole::from_str("  ORCHESTRATOR "),
+            AgentRole::Orchestrator
+        );
+        assert_eq!(AgentRole::from_str("worker"), AgentRole::Worker);
+        assert_eq!(AgentRole::from_str("nonsense"), AgentRole::Worker);
+        assert!(AgentRole::Orchestrator.is_orchestrator());
+        assert!(!AgentRole::Worker.is_orchestrator());
+        assert_eq!(AgentRole::default(), AgentRole::Worker);
+    }
+
+    #[test]
+    fn agent_session_names_distinguish_workers_and_orchestrators() {
+        let mut session = sample_session();
+        assert_eq!(session.display_name(), "agent-branch");
+        session.title = Some("Human title".to_string());
+        assert_eq!(session.display_name(), "Human title");
+        assert_eq!(session.mission_name(), "agent-branch");
+
+        session.role = AgentRole::Orchestrator;
+        assert_eq!(session.display_name(), "agent-branch");
+        assert_eq!(session.mission_name(), "agent-branch");
+
+        session.project_id = STARTING_PROJECT_ID.to_string();
+        assert!(session.is_starting());
+        assert_eq!(session.display_name(), "Human title");
+        assert_eq!(session.mission_name(), "Human title");
+        session.title = None;
+        assert_eq!(session.display_name(), "agent-branch");
+        assert_eq!(session.mission_name(), "agent-branch");
+    }
+
+    #[test]
+    fn agent_session_tracks_started_providers_and_provider_session_ids() {
+        let mut session = sample_session();
+        let codex = ProviderKind::new("codex");
+        let claude = ProviderKind::new("claude");
+        assert!(!session.has_started_provider(&codex));
+        assert!(session.mark_provider_started(&codex));
+        assert!(!session.mark_provider_started(&codex));
+        assert!(session.has_started_provider(&codex));
+        assert!(!session.has_started_provider(&claude));
+        assert_eq!(session.started_providers, vec!["codex".to_string()]);
+
+        assert!(session.provider_session_id(&codex).is_none());
+        assert!(!session.set_provider_session_id(&codex, "   ".to_string()));
+        assert!(session.provider_session_id(&codex).is_none());
+        assert!(session.set_provider_session_id(&codex, "session-a".to_string()));
+        assert_eq!(session.provider_session_id(&codex), Some("session-a"));
+        assert!(!session.set_provider_session_id(&codex, "session-a".to_string()));
+        assert!(session.set_provider_session_id(&codex, "session-b".to_string()));
+        assert_eq!(session.provider_session_id(&codex), Some("session-b"));
+
+        session
+            .provider_session_ids
+            .insert("claude".to_string(), "  ".to_string());
+        assert!(session.provider_session_id(&claude).is_none());
+    }
+
+    #[test]
+    fn base_mode_round_trips_aliases_and_repo_requirements() {
+        let modes = [
+            (BaseMode::Leading, "leading", false),
+            (BaseMode::Ref, "ref", false),
+            (BaseMode::ParentHead, "parent-head", true),
+            (BaseMode::ParentSnapshot, "parent-snapshot", true),
+            (BaseMode::SiblingHead, "sibling-head", true),
+        ];
+        for (mode, text, same_repo) in modes {
+            assert_eq!(mode.as_str(), text);
+            assert_eq!(BaseMode::from_str(text), Some(mode));
+            assert_eq!(mode.requires_same_repo(), same_repo);
+        }
+        for alias in ["project", "LEADING"] {
+            assert_eq!(BaseMode::from_str(alias), Some(BaseMode::Leading));
+        }
+        for alias in ["branch", "commit", "ref"] {
+            assert_eq!(BaseMode::from_str(alias), Some(BaseMode::Ref));
+        }
+        assert_eq!(
+            BaseMode::from_str("parent_head"),
+            Some(BaseMode::ParentHead)
+        );
+        assert_eq!(BaseMode::from_str("parent"), Some(BaseMode::ParentHead));
+        assert_eq!(
+            BaseMode::from_str("snapshot"),
+            Some(BaseMode::ParentSnapshot)
+        );
+        assert_eq!(BaseMode::from_str("sibling"), Some(BaseMode::SiblingHead));
+        assert_eq!(BaseMode::from_str("unknown"), None);
+    }
+
+    #[test]
+    fn delegation_state_round_trips_and_classifies_lifecycle_groups() {
+        let states = [
+            DelegationState::Queued,
+            DelegationState::Preparing,
+            DelegationState::Starting,
+            DelegationState::Resuming,
+            DelegationState::Running,
+            DelegationState::Completed,
+            DelegationState::Failed,
+            DelegationState::Blocked,
+            DelegationState::Cancelled,
+            DelegationState::Exited,
+            DelegationState::Interrupted,
+        ];
+        for state in states {
+            assert_eq!(DelegationState::from_str(state.as_str()), Some(state));
+        }
+        assert_eq!(DelegationState::from_str("bogus"), None);
+        assert_eq!(DelegationState::from_str("Queued"), None);
+
+        for active in [
+            DelegationState::Queued,
+            DelegationState::Preparing,
+            DelegationState::Starting,
+            DelegationState::Resuming,
+            DelegationState::Running,
+        ] {
+            assert!(active.is_active());
+            assert!(!active.is_wait_terminal());
+        }
+        for terminal in [
+            DelegationState::Completed,
+            DelegationState::Failed,
+            DelegationState::Blocked,
+            DelegationState::Cancelled,
+            DelegationState::Exited,
+            DelegationState::Interrupted,
+        ] {
+            assert!(!terminal.is_active());
+            assert!(terminal.is_wait_terminal());
+        }
+        for resumable in [
+            DelegationState::Completed,
+            DelegationState::Failed,
+            DelegationState::Blocked,
+        ] {
+            assert!(resumable.is_resumable());
+        }
+        for not_resumable in [
+            DelegationState::Queued,
+            DelegationState::Running,
+            DelegationState::Cancelled,
+            DelegationState::Exited,
+            DelegationState::Interrupted,
+        ] {
+            assert!(!not_resumable.is_resumable());
+        }
+    }
+
+    #[test]
+    fn delegation_label_and_membership_helpers() {
+        let mut delegation = sample_delegation();
+        assert_eq!(delegation.label(), "Fix the thing");
+        assert!(delegation.is_for_session("child-1"));
+        assert!(!delegation.is_for_session("other"));
+
+        delegation.title = "   ".to_string();
+        assert_eq!(delegation.label(), "delegation-1");
+        delegation.requested_name = Some("requested-name".to_string());
+        assert_eq!(delegation.label(), "requested-name");
+
+        delegation.child_session_id = None;
+        assert!(!delegation.is_for_session("child-1"));
+    }
+
+    #[test]
+    fn delegation_result_state_maps_status_strings() {
+        let result = |status: &str| DelegationResult {
+            result_id: String::new(),
+            status: status.to_string(),
+            summary: String::new(),
+            details: String::new(),
+            tests: Vec::new(),
+            blockers: Vec::new(),
+            suggested_followups: Vec::new(),
+            artifacts: Vec::new(),
+            reported_at: None,
+        };
+        assert_eq!(result("success").state(), DelegationState::Completed);
+        assert_eq!(result("completed").state(), DelegationState::Completed);
+        assert_eq!(result("blocked").state(), DelegationState::Blocked);
+        assert_eq!(result("failed").state(), DelegationState::Failed);
+        assert_eq!(result("anything").state(), DelegationState::Failed);
+    }
+
+    #[test]
+    fn changed_file_delegates_branch_only_flag() {
+        let file = ChangedFile {
+            status: "M".to_string(),
+            path: "src/lib.rs".to_string(),
+            additions: 1,
+            deletions: 2,
+            binary: false,
+            branch_only: false,
+        };
+        assert!(!file.is_branch_only());
+        let branch_only = ChangedFile {
+            branch_only: true,
+            ..file
+        };
+        assert!(branch_only.is_branch_only());
+    }
+}

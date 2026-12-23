@@ -8514,8 +8514,7 @@ fn set_create_agent_request_custom_name(request: &mut CreateAgentRequest, name: 
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::{Arc, Mutex, mpsc};
+    use std::sync::Arc;
 
     use super::components::{ButtonPressedTarget, PressedButton};
     use super::{DOUBLE_CLICK_THRESHOLD, MouseTarget, is_terminal_link_click_modifier};
@@ -8530,16 +8529,16 @@ mod tests {
         CreateAgentBranchInspection, CreateAgentRequest, DeleteAgentFocus, DiffSelectionState,
         FocusPane, FullscreenOverlay, InputTarget, KillRunningAction, KillRunningFocus,
         KillRunningFooterAction, KillRunningPrompt, KillableRuntime, KillableRuntimeKind, LeftItem,
-        LeftSection, MacroBarState, MacroDeliveryState, MouseClickTarget, MouseLayoutState,
-        NameNewAgentFocus, NonDefaultBranchAction, OverlayCheckbox, OverlayCheckboxId,
-        OverlayMouseLayout, OverlayMouseLayoutState, PendingMacroSend, PendingStartingMacro,
-        PickProjectWorktreePrompt, ProcessInfo, ProjectWorktreeEntry, PromptState, PullTarget,
-        PushOutcome, QueuedDiffComment, ResolvedPullRequest, ResourceStats, RightSection,
-        RuntimeTargetId, StartupCommandLogPrompt, TermGridPos, TerminalSelection, TextInput,
-        WatchedWorktree, WorkerEvent, WorktreeCleanupCandidate,
+        LeftSection, MacroBarState, MacroDeliveryState, MacroEditStage, MacroEditState,
+        MouseClickTarget, MouseLayoutState, NameNewAgentFocus, NonDefaultBranchAction,
+        OverlayCheckbox, OverlayCheckboxId, OverlayMouseLayout, PendingMacroSend,
+        PendingStartingMacro, PickProjectWorktreePrompt, ProcessInfo, ProjectWorktreeEntry,
+        PromptState, PullTarget, PushOutcome, QueuedDiffComment, ResolvedPullRequest,
+        ResourceStats, RightSection, RuntimeTargetId, StartupCommandLogPrompt, TermGridPos,
+        TerminalSelection, TextInput, WatchedWorktree, WorkerEvent, WorktreeCleanupCandidate,
     };
     use crate::clipboard::Clipboard;
-    use crate::config::{Config, ProjectConfig, YvoPaths};
+    use crate::config::{Config, ProjectConfig};
     use crate::editor::{DetectedEditor, EditorKind};
     use crate::git;
     use crate::keybindings::{Action, BINDING_DEFS, BindingScope, RuntimeBindings};
@@ -8548,9 +8547,6 @@ mod tests {
         ProjectBranchStatus, ProviderKind, STARTING_PROJECT_ID, SessionStatus, SessionSurface,
     };
     use crate::pty::PtyClient;
-    use crate::statusline::StatusLine;
-    use crate::storage::SessionStore;
-    use crate::theme::Theme;
     use chrono::Utc;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -8671,21 +8667,10 @@ mod tests {
     }
 
     fn test_app(bindings: RuntimeBindings) -> App {
-        let tmp = tempdir().expect("tempdir");
-        let root = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let mut app = crate::app::test_support::new_test_app(bindings, Vec::new(), Vec::new());
+        let root = app.paths.root.clone();
         init_test_repo(&root);
 
-        let paths = YvoPaths {
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            control_socket_path: root.clone().join("yvo.sock"),
-            lock_path: root.join("yvo.lock"),
-            root: root.clone(),
-        };
-        std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
-        let session_store = SessionStore::open(&paths.sessions_db_path).expect("session store");
         let now = Utc::now();
         let project = Project {
             id: "project-1".to_string(),
@@ -8701,7 +8686,7 @@ mod tests {
             branch_status: ProjectBranchStatus::Unknown,
             path_missing: false,
         };
-        session_store
+        app.session_store
             .upsert_project(&ProjectConfig {
                 id: project.id.clone(),
                 path: project.path.clone(),
@@ -8720,7 +8705,7 @@ mod tests {
             provider: ProviderKind::from_str("codex"),
             source_branch: "main".to_string(),
             branch_name: "agent-branch".to_string(),
-            worktree_path: paths.worktrees_root.to_string_lossy().to_string(),
+            worktree_path: app.paths.worktrees_root.to_string_lossy().to_string(),
             title: None,
             role: crate::model::AgentRole::Worker,
             launch_mode: None,
@@ -8734,158 +8719,8 @@ mod tests {
             created_at: now,
             updated_at: now,
         };
-        let (worker_tx, worker_rx) = mpsc::channel();
-        let single_instance_lock = crate::lockfile::SingleInstanceLock::acquire(&paths.lock_path)
-            .expect("single-instance lock for test App");
-        let mut app = App {
-            config: Config::default(),
-            paths,
-            bindings,
-            session_store,
-            projects: vec![project],
-            sessions: vec![session],
-            archived_sessions: Vec::new(),
-            groups: Vec::new(),
-            delegations: Vec::new(),
-            delegation_queue: std::collections::VecDeque::new(),
-            pending_delegation_plans: std::collections::VecDeque::new(),
-            delegation_request_ids: std::collections::HashMap::new(),
-            staged_files: Vec::new(),
-            unstaged_files: Vec::new(),
-            selected_left: 0,
-            left_section: crate::app::LeftSection::Projects,
-            selected_terminal_index: 0,
-            right_section: RightSection::Unstaged,
-            files_index: 0,
-            files_search: TextInput::new(),
-            files_search_active: false,
-            left_search: TextInput::new(),
-            left_search_active: false,
-            left_search_origin: None,
-            commit_input: TextInput::new()
-                .with_multiline(4)
-                .with_placeholder("Type your commit message\u{2026}"),
-            show_diff_line_numbers: false,
-            left_width_pct: 20,
-            right_width_pct: 23,
-            terminal_pane_height_pct: 35,
-            staged_pane_height_pct: 50,
-            commit_pane_height_pct: 40,
-            focus: FocusPane::Left,
-            center_mode: CenterMode::Agent,
-            left_collapsed: false,
-            right_collapsed: false,
-            right_hidden: false,
-            resize_mode: false,
-            help_scroll: None,
-            last_help_height: 0,
-            last_help_lines: 0,
-            fullscreen_overlay: FullscreenOverlay::None,
-            startup_log_viewer: None,
-            status: StatusLine::new("ready"),
-            prompt: PromptState::None,
-            input_target: InputTarget::None,
-            session_surface: crate::model::SessionSurface::Agent,
-            clipboard: Clipboard::new(),
-            worker_tx,
-            worker_rx,
-            control_rx: None,
-            control_server: None,
-            pending_control_responses: std::collections::HashMap::new(),
-            split_out_in_flight: false,
-            split_out_create_started: false,
-            pending_split_out: None,
-            providers: std::collections::HashMap::new(),
-            provider_session_discovery_cancellations: std::collections::HashMap::new(),
-            provider_session_discovery_lifetime: Arc::new(()),
-            running_provider_pins: std::collections::HashMap::new(),
-            companion_terminals: std::collections::HashMap::new(),
-            active_terminal_id: None,
-            terminal_return_to_list: false,
-            terminal_counter: 0,
-            create_agent_in_flight: false,
-            starting_conversion_in_flight: false,
-            agent_launches_in_flight: std::collections::HashSet::new(),
-            pulls_in_flight: std::collections::HashSet::new(),
-            rebases_in_flight: std::collections::HashSet::new(),
-            force_pushes_in_flight: std::collections::HashSet::new(),
-            resource_stats_in_flight: false,
-            worktree_cleanup_pending: 0,
-            worktree_cleanup_removed: Vec::new(),
-            worktree_cleanup_failed: Vec::new(),
-            worktree_cleanup_visible_candidates: 1,
-            last_pty_size: (0, 0),
-            last_pty_activity: std::collections::HashMap::new(),
-            prev_scrollback_offset: 0,
-            last_diff_height: 0,
-            last_diff_visual_lines: 0,
-            last_diff_visual_map: Vec::new(),
-            diff_cursor: 0,
-            diff_selection: None,
-            queued_diff_comments: Vec::new(),
-            base_branch_updates: std::collections::HashMap::new(),
-            theme: Theme::default_dark(),
-            tick_count: 0,
-            start_time: std::time::Instant::now(),
-            readonly_nudge_tick: None,
-            watched_worktree: Arc::new(Mutex::new(None::<WatchedWorktree>)),
-            has_active_processes: Arc::new(AtomicBool::new(false)),
-            collapsed_projects: std::collections::HashSet::new(),
-            left_items_cache: Vec::new(),
-            mouse_layout: MouseLayoutState::default(),
-            overlay_layout: OverlayMouseLayoutState::default(),
-            mouse_drag: None,
-            last_mouse_click: None,
-            pressed_button: None,
-            interactive_patterns: crate::keybindings::InteractiveBytePatterns {
-                bindings: Vec::new(),
-            },
-            raw_input_parser: crate::raw_input::RawInputParser::default(),
-            raw_input_buf: Vec::new(),
-            loading_input_buf: Vec::new(),
-            in_bracket_paste: false,
-            macro_bar: None,
-            macro_deliveries: std::collections::HashMap::new(),
-            pending_macro_sends: Vec::new(),
-            pending_starting_macro: None,
-            sigwinch_flag: Arc::new(AtomicBool::new(false)),
-            force_redraw: false,
-            welcome_tip_index: 0,
-            welcome_logo_visible: false,
-            welcome_tip_selection: usize::MAX,
-            branch_sync_sessions: Arc::new(Mutex::new(Vec::new())),
-            gh_status: crate::model::GhStatus::Unknown,
-            github_integration_enabled: false,
-            pr_banner_at_bottom: true,
-            pull_requests: std::collections::HashMap::new(),
-            pr_links: std::collections::HashMap::new(),
-            pr_stacks: std::collections::HashMap::new(),
-            pr_statuses: std::collections::HashMap::new(),
-            pr_sync_sessions: Arc::new(Mutex::new(Vec::new())),
-            pr_sync_enabled: Arc::new(AtomicBool::new(false)),
-            pr_poller_running: Arc::new(AtomicBool::new(false)),
-            pr_poll_interval_secs: Arc::new(std::sync::atomic::AtomicU64::new(45)),
-            pr_last_checked: std::collections::HashMap::new(),
-            pr_base_lookups: std::collections::HashSet::new(),
-            pr_base_last_checked: std::collections::HashMap::new(),
-            pr_index: 0,
-            pr_section_session: None,
-            refs_watcher: None,
-            refs_watch_paths: std::collections::HashMap::new(),
-            resume_fallback_candidates: std::collections::HashMap::new(),
-            pending_deletions: std::collections::HashSet::new(),
-            pending_restorations: std::collections::HashMap::new(),
-            pending_project_removals: std::collections::HashSet::new(),
-            deletion_busy_messages: std::collections::HashMap::new(),
-            syntax_cache: crate::diff::SyntaxCache::new(),
-            snapshot_buf: crate::pty::TerminalSnapshot::empty(),
-            last_snapshot_id: None,
-            terminal_selection: None,
-            terminal_selection_text: None,
-            startup_log_selection: None,
-            _single_instance_lock: single_instance_lock,
-        };
-        app.interactive_patterns = app.bindings.interactive_byte_patterns();
+        app.projects.push(project);
+        app.sessions.push(session);
         app.rebuild_left_items();
         app.selected_left = 1;
         app
@@ -14664,7 +14499,7 @@ cyan = "#00ffff"
     }
 
     #[test]
-    fn startup_command_logs_single_click_output_does_not_crash() {
+    fn startup_command_logs_clicking_output_and_run_rows_updates_overlay() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
 
@@ -14677,24 +14512,46 @@ cyan = "#00ffff"
             .draw(|frame| app.render(frame))
             .expect("render frame");
 
-        let body = match app.overlay_layout.active {
-            OverlayMouseLayout::StartupCommandLogs { body, .. } => body,
+        let (body, list) = match app.overlay_layout.active {
+            OverlayMouseLayout::StartupCommandLogs { body, list, .. } => (body, list),
             other => panic!("expected startup logs overlay, got {other:?}"),
         };
-        let x = body.x;
-        let y = body.y;
 
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), x, y));
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            body.x,
+            body.y,
+        ));
         terminal
             .draw(|frame| app.render(frame))
             .expect("render frame after down");
-        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), x, y));
+        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), body.x, body.y));
         terminal
             .draw(|frame| app.render(frame))
             .expect("render frame after up");
 
         assert!(matches!(app.prompt, PromptState::StartupCommandLogs(_)));
         assert!(app.startup_log_selection.is_none());
+
+        // Clicking the second run row selects it (and reports the missing log
+        // file rather than silently leaving the prior selection in place).
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            list.x,
+            list.y + 1,
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            list.x,
+            list.y + 1,
+        ));
+        match &app.prompt {
+            PromptState::StartupCommandLogs(prompt) => {
+                assert_eq!(prompt.selected, 1);
+                assert!(prompt.content.contains("Could not read"));
+            }
+            other => panic!("expected startup logs prompt, got {other:?}"),
+        }
     }
 
     #[test]
@@ -14704,35 +14561,6 @@ cyan = "#00ffff"
         app.prompt = PromptState::StartupCommandLogs(startup_command_logs_prompt());
 
         assert!(!app.should_poll_raw_input());
-    }
-
-    #[test]
-    fn startup_command_logs_single_click_run_does_not_crash() {
-        use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
-
-        let mut app = test_app(default_bindings());
-        app.prompt = PromptState::StartupCommandLogs(startup_command_logs_prompt());
-
-        let backend = TestBackend::new(120, 24);
-        let mut terminal = Terminal::new(backend).expect("terminal");
-        terminal
-            .draw(|frame| app.render(frame))
-            .expect("render frame");
-
-        let list = match app.overlay_layout.active {
-            OverlayMouseLayout::StartupCommandLogs { list, .. } => list,
-            other => panic!("expected startup logs overlay, got {other:?}"),
-        };
-        let x = list.x;
-        let y = list.y;
-
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), x, y));
-        terminal
-            .draw(|frame| app.render(frame))
-            .expect("render frame after row click");
-
-        assert!(matches!(app.prompt, PromptState::StartupCommandLogs(_)));
     }
 
     #[test]
@@ -21444,5 +21272,346 @@ cyan = "#00ffff"
             !rendered.contains("alpha (1)"),
             "project rows should not show agent counts, got: {rendered}"
         );
+    }
+    #[test]
+    fn edit_macros_keyboard_can_create_edit_and_cancel_new_macros() {
+        let mut app = app_with_two_macros();
+        let config_path = app.paths.config_path.clone();
+        app.open_edit_macros();
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE))
+            .unwrap();
+        assert!(matches!(
+            app.prompt,
+            PromptState::EditMacros {
+                editing: Some(MacroEditState {
+                    stage: MacroEditStage::Name,
+                    ..
+                }),
+                ..
+            }
+        ));
+
+        for ch in "newmacro".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+                .unwrap();
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        assert!(matches!(
+            app.prompt,
+            PromptState::EditMacros {
+                editing: Some(MacroEditState {
+                    stage: MacroEditStage::Description,
+                    ..
+                }),
+                ..
+            }
+        ));
+        for ch in "does things".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+                .unwrap();
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        assert!(matches!(
+            app.prompt,
+            PromptState::EditMacros {
+                editing: Some(MacroEditState {
+                    stage: MacroEditStage::Text,
+                    ..
+                }),
+                ..
+            }
+        ));
+        for ch in "run tests".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+                .unwrap();
+        }
+        // Ctrl-r toggles auto-submit; Ctrl-f toggles focus-on-launch; Ctrl-a is
+        // rejected for non-starting macros.
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
+            .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL))
+            .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL))
+            .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .unwrap();
+
+        assert!(matches!(
+            app.prompt,
+            PromptState::EditMacros { editing: None, .. }
+        ));
+        let saved = app
+            .config
+            .macros
+            .entries
+            .get("newmacro")
+            .expect("new macro saved");
+        assert_eq!(saved.text, "run tests");
+        assert_eq!(saved.description, "does things");
+        assert!(saved.submit);
+        assert_eq!(saved.focus_on_launch, Some(true));
+        assert!(config_path.exists());
+        assert!(app.status.message().contains("saved"));
+
+        // Editing an existing macro prepopulates fields; Tab cycles surface.
+        app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE))
+            .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        match &app.prompt {
+            PromptState::EditMacros {
+                editing: Some(edit_state),
+                ..
+            } => {
+                assert_eq!(edit_state.stage, MacroEditStage::Name);
+                assert!(edit_state.id.is_some());
+            }
+            other => panic!("expected edit state, got {other:?}"),
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE))
+            .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .unwrap();
+        assert!(matches!(
+            app.prompt,
+            PromptState::EditMacros { editing: None, .. }
+        ));
+
+        // Escape closes the macro editor from the list view.
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .unwrap();
+        assert!(matches!(app.prompt, PromptState::None));
+    }
+
+    #[test]
+    fn edit_macros_keyboard_rejects_duplicate_and_empty_names_and_text() {
+        let mut app = app_with_two_macros();
+        app.open_edit_macros();
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE))
+            .unwrap();
+        for ch in "greet".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+                .unwrap();
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        assert!(app.status.message().contains("already in use"));
+        assert!(matches!(
+            app.prompt,
+            PromptState::EditMacros {
+                editing: Some(MacroEditState {
+                    stage: MacroEditStage::Name,
+                    ..
+                }),
+                ..
+            }
+        ));
+        // Clear the input and leave the editor without saving.
+        for _ in 0..5 {
+            app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE))
+                .unwrap();
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .unwrap();
+        assert!(matches!(
+            app.prompt,
+            PromptState::EditMacros { editing: None, .. }
+        ));
+        assert_eq!(app.config.macros.entries.len(), 2);
+
+        // New macro with empty text is discarded on Escape.
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE))
+            .unwrap();
+        for ch in "empty".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+                .unwrap();
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .unwrap();
+        assert!(!app.config.macros.entries.contains_key("empty"));
+    }
+
+    #[test]
+    fn resource_monitor_keyboard_navigation_and_debug_input_keys() {
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::ResourceMonitor {
+            rows: vec![
+                ResourceStats {
+                    label: "yvo".into(),
+                    pid: Some(1),
+                    cpu_percent: 0.0,
+                    rss_bytes: 0,
+                    process_count: 1,
+                    children: Vec::new(),
+                },
+                ResourceStats {
+                    label: "Agent".into(),
+                    pid: Some(100),
+                    cpu_percent: 5.0,
+                    rss_bytes: 1024,
+                    process_count: 2,
+                    children: vec![ProcessInfo {
+                        name: "node".into(),
+                        pid: 101,
+                        cpu_percent: 3.0,
+                        rss_bytes: 512,
+                    }],
+                },
+            ],
+            scroll_offset: 0,
+            selected_row: 0,
+            expanded: std::collections::HashSet::new(),
+            last_refresh: std::time::Instant::now(),
+            first_sample: false,
+        };
+
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+            .unwrap();
+        assert!(matches!(
+            app.prompt,
+            PromptState::ResourceMonitor {
+                selected_row: 1,
+                ..
+            }
+        ));
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        assert!(matches!(
+            &app.prompt,
+            PromptState::ResourceMonitor { expanded, .. } if expanded.contains(&100)
+        ));
+        app.handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE))
+            .unwrap();
+        assert!(matches!(
+            app.prompt,
+            PromptState::ResourceMonitor {
+                selected_row: 2,
+                ..
+            }
+        ));
+        app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
+            .unwrap();
+        assert!(matches!(
+            app.prompt,
+            PromptState::ResourceMonitor {
+                selected_row: 0,
+                ..
+            }
+        ));
+        app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
+            .unwrap();
+        assert!(matches!(
+            app.prompt,
+            PromptState::ResourceMonitor {
+                selected_row: 2,
+                ..
+            }
+        ));
+        app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))
+            .unwrap();
+        assert!(matches!(app.prompt, PromptState::ResourceMonitor { .. }));
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .unwrap();
+        assert!(matches!(app.prompt, PromptState::None));
+
+        app.prompt = PromptState::DebugInput {
+            lines: vec![Line::raw("initial")],
+            scroll_offset: 0,
+        };
+        app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
+            .unwrap();
+        match &app.prompt {
+            PromptState::DebugInput {
+                lines,
+                scroll_offset,
+            } => {
+                assert!(lines.len() >= 2);
+                assert_eq!(*scroll_offset, lines.len() as u16);
+            }
+            other => panic!("expected debug input, got {other:?}"),
+        }
+        app.handle_mouse(mouse(MouseEventKind::ScrollUp, 1, 1));
+        app.handle_mouse(mouse(MouseEventKind::ScrollDown, 1, 1));
+        app.handle_mouse(mouse(MouseEventKind::Moved, 3, 4));
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .unwrap();
+        assert!(matches!(app.prompt, PromptState::None));
+    }
+
+    #[test]
+    fn resource_monitor_mouse_wheel_and_debug_scroll_clamp() {
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::ResourceMonitor {
+            rows: vec![
+                ResourceStats {
+                    label: "one".into(),
+                    pid: Some(1),
+                    cpu_percent: 0.0,
+                    rss_bytes: 0,
+                    process_count: 1,
+                    children: Vec::new(),
+                },
+                ResourceStats {
+                    label: "two".into(),
+                    pid: Some(2),
+                    cpu_percent: 0.0,
+                    rss_bytes: 0,
+                    process_count: 1,
+                    children: Vec::new(),
+                },
+            ],
+            scroll_offset: 0,
+            selected_row: 0,
+            expanded: std::collections::HashSet::new(),
+            last_refresh: std::time::Instant::now(),
+            first_sample: false,
+        };
+        install_resource_monitor_overlay(&mut app, 2);
+        app.handle_mouse(mouse(MouseEventKind::ScrollDown, 15, 7));
+        assert!(matches!(
+            app.prompt,
+            PromptState::ResourceMonitor {
+                selected_row: 1,
+                ..
+            }
+        ));
+        app.handle_mouse(mouse(MouseEventKind::ScrollUp, 15, 7));
+        assert!(matches!(
+            app.prompt,
+            PromptState::ResourceMonitor {
+                selected_row: 0,
+                ..
+            }
+        ));
+
+        app.prompt = PromptState::DebugInput {
+            lines: (0..4).map(|i| Line::raw(format!("line {i}"))).collect(),
+            scroll_offset: 2,
+        };
+        app.handle_mouse(mouse(MouseEventKind::ScrollUp, 1, 1));
+        assert!(matches!(
+            app.prompt,
+            PromptState::DebugInput {
+                scroll_offset: 0,
+                ..
+            }
+        ));
+        app.handle_mouse(mouse(MouseEventKind::ScrollDown, 1, 1));
+        assert!(matches!(
+            app.prompt,
+            PromptState::DebugInput {
+                scroll_offset: 3,
+                ..
+            }
+        ));
     }
 }

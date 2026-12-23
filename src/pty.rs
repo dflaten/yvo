@@ -1872,4 +1872,128 @@ mod tests {
         append_with_cap(&mut pending, b"", cap);
         assert!(pending.dropped);
     }
+    #[test]
+    fn named_colors_map_to_palette_indexes() {
+        let cases = [
+            (NamedColor::Black, 0),
+            (NamedColor::Red, 1),
+            (NamedColor::Green, 2),
+            (NamedColor::Yellow, 3),
+            (NamedColor::Blue, 4),
+            (NamedColor::Magenta, 5),
+            (NamedColor::Cyan, 6),
+            (NamedColor::White, 7),
+            (NamedColor::BrightBlack, 8),
+            (NamedColor::BrightRed, 9),
+            (NamedColor::BrightGreen, 10),
+            (NamedColor::BrightYellow, 11),
+            (NamedColor::BrightBlue, 12),
+            (NamedColor::BrightMagenta, 13),
+            (NamedColor::BrightCyan, 14),
+            (NamedColor::BrightWhite, 15),
+            (NamedColor::DimBlack, 0),
+            (NamedColor::DimRed, 1),
+            (NamedColor::DimGreen, 2),
+            (NamedColor::DimYellow, 3),
+            (NamedColor::DimBlue, 4),
+            (NamedColor::DimMagenta, 5),
+            (NamedColor::DimCyan, 6),
+            (NamedColor::DimWhite, 7),
+        ];
+        for (named, index) in cases {
+            assert_eq!(named_color_to_tui(named), Color::Indexed(index));
+        }
+        for named in [
+            NamedColor::Foreground,
+            NamedColor::Background,
+            NamedColor::Cursor,
+            NamedColor::BrightForeground,
+            NamedColor::DimForeground,
+        ] {
+            assert_eq!(named_color_to_tui(named), Color::Reset);
+        }
+    }
+
+    #[test]
+    fn default_palette_rgb_covers_base_cube_grayscale_and_named_indexes() {
+        assert_eq!(default_palette_rgb(0), Some(rgb(0x00, 0x00, 0x00)));
+        assert_eq!(default_palette_rgb(1), Some(rgb(0xcd, 0x00, 0x00)));
+        assert_eq!(default_palette_rgb(7), Some(rgb(0xe5, 0xe5, 0xe5)));
+        assert_eq!(default_palette_rgb(9), Some(rgb(0xff, 0x00, 0x00)));
+        assert_eq!(default_palette_rgb(15), Some(rgb(0xff, 0xff, 0xff)));
+        assert_eq!(default_palette_rgb(16), Some(rgb(0x00, 0x00, 0x00)));
+        assert_eq!(default_palette_rgb(21), Some(rgb(0x00, 0x00, 0xff)));
+        assert_eq!(default_palette_rgb(196), Some(rgb(0xff, 0x00, 0x00)));
+        assert_eq!(default_palette_rgb(231), Some(rgb(0xff, 0xff, 0xff)));
+        assert_eq!(default_palette_rgb(232), Some(rgb(8, 8, 8)));
+        assert_eq!(default_palette_rgb(255), Some(rgb(238, 238, 238)));
+        assert_eq!(
+            default_palette_rgb(NamedColor::Foreground as usize),
+            Some(rgb(0xff, 0xff, 0xff))
+        );
+        assert_eq!(
+            default_palette_rgb(NamedColor::Background as usize),
+            Some(rgb(0x00, 0x00, 0x00))
+        );
+        assert_eq!(
+            default_palette_rgb(NamedColor::Cursor as usize),
+            Some(rgb(0xff, 0xff, 0xff))
+        );
+        assert_eq!(
+            default_palette_rgb(NamedColor::DimBlack as usize),
+            Some(rgb(0x00, 0x00, 0x00))
+        );
+        assert_eq!(
+            default_palette_rgb(NamedColor::DimRed as usize),
+            Some(rgb(0x80, 0x00, 0x00))
+        );
+        assert_eq!(
+            default_palette_rgb(NamedColor::BrightForeground as usize),
+            Some(rgb(0xff, 0xff, 0xff))
+        );
+        assert_eq!(
+            default_palette_rgb(NamedColor::DimForeground as usize),
+            Some(rgb(0x80, 0x80, 0x80))
+        );
+        assert_eq!(default_palette_rgb(usize::MAX), None);
+    }
+
+    #[test]
+    fn xterm_cube_and_grayscale_formulas_match_standard_values() {
+        assert_eq!(xterm_color_cube(16), rgb(0, 0, 0));
+        assert_eq!(xterm_color_cube(17), rgb(0, 0, 95));
+        assert_eq!(xterm_color_cube(52), rgb(95, 0, 0));
+        assert_eq!(xterm_color_cube(196), rgb(255, 0, 0));
+        assert_eq!(xterm_color_cube(231), rgb(255, 255, 255));
+        assert_eq!(xterm_grayscale(232), rgb(8, 8, 8));
+        assert_eq!(xterm_grayscale(255), rgb(238, 238, 238));
+    }
+
+    #[test]
+    fn process_name_returns_a_nonempty_name_for_the_current_process() {
+        let name = process_name(std::process::id()).expect("current process name");
+        assert!(!name.trim().is_empty());
+    }
+
+    #[test]
+    fn take_received_data_clears_the_flag_and_honors_recent_resize() {
+        let client = PtyClient::spawn(
+            "sh",
+            &["-c".to_string(), "sleep 1".to_string()],
+            Path::new("."),
+            10,
+            10,
+            100,
+        )
+        .expect("spawn");
+        assert!(!client.take_received_data());
+        client.received_data.store(true, Ordering::Release);
+        assert!(client.take_received_data());
+        assert!(!client.take_received_data());
+
+        client.received_data.store(true, Ordering::Release);
+        *client.last_resize_at.lock().unwrap() = Some(std::time::Instant::now());
+        assert!(!client.take_received_data());
+        assert!(!client.received_data.load(Ordering::Acquire));
+    }
 }

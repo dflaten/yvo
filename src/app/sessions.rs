@@ -4370,15 +4370,12 @@ fn newest_modification_time(root: &Path) -> Option<std::time::SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::YvoPaths;
     use crate::keybindings::{BINDING_DEFS, RuntimeBindings};
     use crate::model::{AgentSession, Project, ProviderKind, SessionStatus};
-    use crate::storage::SessionStore;
-    use crate::theme::Theme;
     use chrono::Utc;
     use std::process::Command;
     use std::sync::atomic::AtomicBool;
-    use std::sync::{Arc, Mutex, mpsc};
+    use std::sync::{Arc, mpsc};
     use tempfile::tempdir;
 
     fn test_bindings() -> RuntimeBindings {
@@ -4395,175 +4392,7 @@ mod tests {
     }
 
     fn test_app_with_sessions(sessions: Vec<AgentSession>, projects: Vec<Project>) -> App {
-        let tmp = tempdir().expect("tempdir");
-        let root = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
-
-        let paths = YvoPaths {
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            control_socket_path: root.clone().join("yvo.sock"),
-            lock_path: root.join("yvo.lock"),
-            root: root.clone(),
-        };
-        std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
-        let session_store = SessionStore::open(&paths.sessions_db_path).expect("session store");
-        let bindings = test_bindings();
-        let (worker_tx, worker_rx) = mpsc::channel();
-        let single_instance_lock = crate::lockfile::SingleInstanceLock::acquire(&paths.lock_path)
-            .expect("single-instance lock for test App");
-        let mut app = App {
-            config: Config::default(),
-            paths,
-            bindings,
-            session_store,
-            projects,
-            sessions,
-            archived_sessions: Vec::new(),
-            groups: Vec::new(),
-            delegations: Vec::new(),
-            delegation_queue: std::collections::VecDeque::new(),
-            pending_delegation_plans: std::collections::VecDeque::new(),
-            delegation_request_ids: std::collections::HashMap::new(),
-            staged_files: Vec::new(),
-            unstaged_files: Vec::new(),
-            selected_left: 0,
-            left_section: crate::app::LeftSection::Projects,
-            selected_terminal_index: 0,
-            right_section: RightSection::Unstaged,
-            files_index: 0,
-            files_search: TextInput::new(),
-            files_search_active: false,
-            left_search: TextInput::new(),
-            left_search_active: false,
-            left_search_origin: None,
-            commit_input: TextInput::new()
-                .with_multiline(4)
-                .with_placeholder("Type your commit message\u{2026}"),
-            show_diff_line_numbers: false,
-            left_width_pct: 20,
-            right_width_pct: 23,
-            terminal_pane_height_pct: 35,
-            staged_pane_height_pct: 50,
-            commit_pane_height_pct: 40,
-            focus: FocusPane::Left,
-            center_mode: CenterMode::Agent,
-            left_collapsed: false,
-            right_collapsed: false,
-            right_hidden: false,
-            resize_mode: false,
-            help_scroll: None,
-            last_help_height: 0,
-            last_help_lines: 0,
-            fullscreen_overlay: FullscreenOverlay::None,
-            startup_log_viewer: None,
-            status: StatusLine::new("ready"),
-            prompt: PromptState::None,
-            input_target: InputTarget::None,
-            session_surface: crate::model::SessionSurface::Agent,
-            clipboard: Clipboard::new(),
-            worker_tx,
-            worker_rx,
-            control_rx: None,
-            control_server: None,
-            pending_control_responses: std::collections::HashMap::new(),
-            split_out_in_flight: false,
-            split_out_create_started: false,
-            pending_split_out: None,
-            providers: std::collections::HashMap::new(),
-            provider_session_discovery_cancellations: std::collections::HashMap::new(),
-            provider_session_discovery_lifetime: Arc::new(()),
-            running_provider_pins: std::collections::HashMap::new(),
-            companion_terminals: std::collections::HashMap::new(),
-            active_terminal_id: None,
-            terminal_return_to_list: false,
-            terminal_counter: 0,
-            create_agent_in_flight: false,
-            starting_conversion_in_flight: false,
-            agent_launches_in_flight: std::collections::HashSet::new(),
-            pulls_in_flight: std::collections::HashSet::new(),
-            rebases_in_flight: std::collections::HashSet::new(),
-            force_pushes_in_flight: std::collections::HashSet::new(),
-            resource_stats_in_flight: false,
-            worktree_cleanup_pending: 0,
-            worktree_cleanup_removed: Vec::new(),
-            worktree_cleanup_failed: Vec::new(),
-            worktree_cleanup_visible_candidates: 1,
-            last_pty_size: (0, 0),
-            last_pty_activity: std::collections::HashMap::new(),
-            prev_scrollback_offset: 0,
-            last_diff_height: 0,
-            last_diff_visual_lines: 0,
-            last_diff_visual_map: Vec::new(),
-            diff_cursor: 0,
-            diff_selection: None,
-            queued_diff_comments: Vec::new(),
-            base_branch_updates: std::collections::HashMap::new(),
-            theme: Theme::default_dark(),
-            tick_count: 0,
-            start_time: std::time::Instant::now(),
-            readonly_nudge_tick: None,
-            watched_worktree: Arc::new(Mutex::new(None::<WatchedWorktree>)),
-            has_active_processes: Arc::new(AtomicBool::new(false)),
-            collapsed_projects: std::collections::HashSet::new(),
-            left_items_cache: Vec::new(),
-            mouse_layout: MouseLayoutState::default(),
-            overlay_layout: OverlayMouseLayoutState::default(),
-            mouse_drag: None,
-            last_mouse_click: None,
-            pressed_button: None,
-            interactive_patterns: crate::keybindings::InteractiveBytePatterns {
-                bindings: Vec::new(),
-            },
-            raw_input_parser: crate::raw_input::RawInputParser::default(),
-            raw_input_buf: Vec::new(),
-            loading_input_buf: Vec::new(),
-            in_bracket_paste: false,
-            macro_bar: None,
-            macro_deliveries: std::collections::HashMap::new(),
-            pending_macro_sends: Vec::new(),
-            pending_starting_macro: None,
-            sigwinch_flag: Arc::new(AtomicBool::new(false)),
-            force_redraw: false,
-            welcome_tip_index: 0,
-            welcome_logo_visible: false,
-            welcome_tip_selection: usize::MAX,
-            branch_sync_sessions: Arc::new(Mutex::new(Vec::new())),
-            gh_status: crate::model::GhStatus::Unknown,
-            github_integration_enabled: false,
-            pr_banner_at_bottom: true,
-            pull_requests: std::collections::HashMap::new(),
-            pr_links: std::collections::HashMap::new(),
-            pr_stacks: std::collections::HashMap::new(),
-            pr_statuses: std::collections::HashMap::new(),
-            pr_sync_sessions: Arc::new(Mutex::new(Vec::new())),
-            pr_sync_enabled: Arc::new(AtomicBool::new(false)),
-            pr_poller_running: Arc::new(AtomicBool::new(false)),
-            pr_poll_interval_secs: Arc::new(std::sync::atomic::AtomicU64::new(45)),
-            pr_last_checked: std::collections::HashMap::new(),
-            pr_base_lookups: std::collections::HashSet::new(),
-            pr_base_last_checked: std::collections::HashMap::new(),
-            pr_index: 0,
-            pr_section_session: None,
-            refs_watcher: None,
-            refs_watch_paths: std::collections::HashMap::new(),
-            resume_fallback_candidates: std::collections::HashMap::new(),
-            pending_deletions: std::collections::HashSet::new(),
-            pending_restorations: std::collections::HashMap::new(),
-            pending_project_removals: std::collections::HashSet::new(),
-            deletion_busy_messages: std::collections::HashMap::new(),
-            syntax_cache: crate::diff::SyntaxCache::new(),
-            snapshot_buf: crate::pty::TerminalSnapshot::empty(),
-            last_snapshot_id: None,
-            terminal_selection: None,
-            terminal_selection_text: None,
-            startup_log_selection: None,
-            _single_instance_lock: single_instance_lock,
-        };
-        app.interactive_patterns = app.bindings.interactive_byte_patterns();
-        app.rebuild_left_items();
-        app
+        crate::app::test_support::new_test_app(test_bindings(), projects, sessions)
     }
 
     fn make_session(id: &str, provider: &str, worktree: &str) -> AgentSession {
@@ -7727,5 +7556,808 @@ mod tests {
             Some(RightSection::PullRequests)
         );
         assert_eq!(RightSection::Unstaged.previous(false), None);
+    }
+    fn select_session(app: &mut App, session_id: &str) {
+        app.rebuild_left_items();
+        app.select_left_target(&LeftSelectionTarget::Session(session_id.to_string()));
+    }
+
+    fn starting_session_app() -> App {
+        let mut starting_project = make_project(STARTING_PROJECT_ID, "claude");
+        starting_project.name = STARTING_PROJECT_NAME.to_string();
+        starting_project.path = "/tmp/yvo-starting".to_string();
+        starting_project.current_branch = String::new();
+        starting_project.leading_branch = None;
+        let mut session = make_session("starting-1", "claude", "/tmp/yvo-starting/starting-1");
+        session.project_id = STARTING_PROJECT_ID.to_string();
+        session.branch_name = "starting-agent".to_string();
+        let project = make_project("project-1", "claude");
+        let mut app = test_app_with_sessions(vec![session], vec![starting_project, project]);
+        select_session(&mut app, "starting-1");
+        app
+    }
+
+    #[test]
+    fn configure_startup_command_prompt_validation_and_apply() {
+        let mut app = test_app_with_sessions(vec![], vec![]);
+        app.open_configure_startup_command().unwrap();
+        assert!(app.status.message().contains("Select a project first"));
+
+        let project = make_project("project-1", "claude");
+        let mut app = test_app_with_sessions(vec![], vec![project.clone()]);
+        app.projects[0].startup_command = Some("npm test".to_string());
+        app.rebuild_left_items();
+        app.select_left_target(&LeftSelectionTarget::Project("project-1".to_string()));
+        app.open_configure_startup_command().unwrap();
+        match &app.prompt {
+            PromptState::ConfigureStartupCommand {
+                project_id, input, ..
+            } => {
+                assert_eq!(project_id, "project-1");
+                assert_eq!(input.text, "npm test");
+            }
+            other => panic!("expected startup command prompt, got {other:?}"),
+        }
+        // A prompt of the wrong kind is ignored.
+        app.prompt = PromptState::None;
+        app.apply_configure_startup_command().unwrap();
+
+        app.prompt = PromptState::ConfigureStartupCommand {
+            project_id: STARTING_PROJECT_ID.to_string(),
+            project_name: STARTING_PROJECT_NAME.to_string(),
+            input: TextInput::with_text("echo hi".to_string()),
+        };
+        app.apply_configure_startup_command().unwrap();
+        assert!(
+            app.status
+                .message()
+                .contains("starting folder does not support")
+        );
+        assert!(matches!(app.prompt, PromptState::None));
+
+        app.prompt = PromptState::ConfigureStartupCommand {
+            project_id: "missing".to_string(),
+            project_name: "Missing".to_string(),
+            input: TextInput::new(),
+        };
+        app.apply_configure_startup_command().unwrap();
+        assert!(
+            app.status
+                .message()
+                .contains("Could not find project \"Missing\"")
+        );
+        assert!(matches!(app.prompt, PromptState::None));
+
+        app.prompt = PromptState::ConfigureStartupCommand {
+            project_id: "project-1".to_string(),
+            project_name: "demo".to_string(),
+            input: TextInput::with_text("echo ready".to_string()),
+        };
+        app.input_target = InputTarget::Agent;
+        app.apply_configure_startup_command().unwrap();
+        assert!(matches!(app.prompt, PromptState::None));
+        assert_eq!(app.input_target, InputTarget::None);
+        assert!(app.status.message().contains("Saving startup command"));
+    }
+
+    #[test]
+    fn configure_project_env_prompt_validation_and_apply() {
+        let mut app = test_app_with_sessions(vec![], vec![]);
+        app.open_configure_project_env().unwrap();
+        assert!(app.status.message().contains("Select a project first"));
+
+        let mut project = make_project("project-1", "claude");
+        project.env.insert("A".to_string(), "1".to_string());
+        let mut app = test_app_with_sessions(vec![], vec![project]);
+        app.rebuild_left_items();
+        app.select_left_target(&LeftSelectionTarget::Project("project-1".to_string()));
+        app.open_configure_project_env().unwrap();
+        match &app.prompt {
+            PromptState::ConfigureProjectEnv { input, .. } => assert_eq!(input.text, "A=1"),
+            other => panic!("expected env prompt, got {other:?}"),
+        }
+
+        app.prompt = PromptState::ConfigureProjectEnv {
+            project_id: "project-1".to_string(),
+            project_name: "demo".to_string(),
+            input: TextInput::with_text("not a valid line".to_string()),
+        };
+        app.apply_configure_project_env().unwrap();
+        assert!(app.status.message().contains("are invalid"));
+        assert!(matches!(
+            app.prompt,
+            PromptState::ConfigureProjectEnv { .. }
+        ));
+
+        app.prompt = PromptState::ConfigureProjectEnv {
+            project_id: STARTING_PROJECT_ID.to_string(),
+            project_name: STARTING_PROJECT_NAME.to_string(),
+            input: TextInput::with_text("A=1".to_string()),
+        };
+        app.apply_configure_project_env().unwrap();
+        assert!(
+            app.status
+                .message()
+                .contains("starting folder does not support")
+        );
+        assert!(matches!(app.prompt, PromptState::None));
+
+        app.prompt = PromptState::ConfigureProjectEnv {
+            project_id: "missing".to_string(),
+            project_name: "Missing".to_string(),
+            input: TextInput::new(),
+        };
+        app.apply_configure_project_env().unwrap();
+        assert!(
+            app.status
+                .message()
+                .contains("Could not find project \"Missing\"")
+        );
+        assert!(matches!(app.prompt, PromptState::None));
+
+        app.prompt = PromptState::ConfigureProjectEnv {
+            project_id: "project-1".to_string(),
+            project_name: "demo".to_string(),
+            input: TextInput::with_text("A=2\nB=3".to_string()),
+        };
+        app.apply_configure_project_env().unwrap();
+        assert!(matches!(app.prompt, PromptState::None));
+        assert!(
+            app.status
+                .message()
+                .contains("Saving environment variables")
+        );
+    }
+
+    #[test]
+    fn configure_global_env_prompt_validation_and_apply() {
+        let mut app = test_app_with_sessions(vec![], vec![]);
+        app.prompt = PromptState::ConfigureGlobalEnv {
+            project_name: "All projects".to_string(),
+            input: TextInput::with_text("BROKEN LINE".to_string()),
+        };
+        app.apply_configure_global_env().unwrap();
+        assert!(
+            app.status
+                .message()
+                .contains("Global environment variables are invalid")
+        );
+
+        app.prompt = PromptState::ConfigureGlobalEnv {
+            project_name: "All projects".to_string(),
+            input: TextInput::with_text("GLOBAL=1".to_string()),
+        };
+        app.apply_configure_global_env().unwrap();
+        assert!(matches!(app.prompt, PromptState::None));
+        assert!(
+            app.status
+                .message()
+                .contains("Saving global environment variables")
+        );
+
+        app.open_configure_global_env().unwrap();
+        assert!(matches!(app.prompt, PromptState::ConfigureGlobalEnv { .. }));
+        app.apply_configure_global_env().unwrap();
+    }
+
+    #[test]
+    fn theme_prompt_preview_cancel_and_apply() {
+        let project = make_project("project-1", "claude");
+        let mut app = test_app_with_sessions(vec![], vec![project]);
+        app.config.ui.theme = "yvo_dark".to_string();
+        app.apply_change_theme().unwrap();
+        app.preview_change_theme_selection();
+        app.cancel_change_theme();
+
+        let options = crate::theme::discover_available(&app.paths);
+        let nord = options
+            .iter()
+            .find(|option| option.id == "nord")
+            .cloned()
+            .expect("nord built-in theme");
+        let current = options
+            .iter()
+            .find(|option| option.id == "yvo_dark")
+            .cloned()
+            .expect("default theme");
+
+        app.prompt = PromptState::ChangeTheme(ChangeThemePrompt {
+            options: vec![current.clone(), nord.clone()],
+            selected: 0,
+            current: "yvo_dark".to_string(),
+        });
+        app.preview_change_theme_selection();
+        app.apply_change_theme().unwrap();
+        assert!(app.status.message().contains("already active"));
+        assert!(matches!(app.prompt, PromptState::None));
+
+        app.prompt = PromptState::ChangeTheme(ChangeThemePrompt {
+            options: vec![current.clone(), nord.clone()],
+            selected: 1,
+            current: "yvo_dark".to_string(),
+        });
+        app.apply_change_theme().unwrap();
+        assert_eq!(app.config.ui.theme, "nord");
+        assert!(app.status.message().contains("Theme changed"));
+        let saved = std::fs::read_to_string(&app.paths.config_path).expect("saved config");
+        assert!(saved.contains("nord"));
+
+        app.prompt = PromptState::ChangeTheme(ChangeThemePrompt {
+            options: vec![],
+            selected: 0,
+            current: "nord".to_string(),
+        });
+        app.apply_change_theme().unwrap();
+        assert!(app.status.message().contains("Select a theme first"));
+
+        app.prompt = PromptState::ChangeTheme(ChangeThemePrompt {
+            options: vec![crate::theme::ThemeListing {
+                id: "definitely-missing".to_string(),
+                display_name: "Missing".to_string(),
+                source: crate::theme::ThemeSource::Opaline,
+            }],
+            selected: 0,
+            current: "nord".to_string(),
+        });
+        app.apply_change_theme().unwrap();
+        assert!(app.status.message().contains("Couldn't load theme"));
+
+        app.prompt = PromptState::ChangeTheme(ChangeThemePrompt {
+            options: vec![current.clone(), nord],
+            selected: 1,
+            current: "yvo_dark".to_string(),
+        });
+        app.preview_change_theme_selection();
+        app.cancel_change_theme();
+        assert!(matches!(app.prompt, PromptState::None));
+        let _ = current;
+    }
+
+    #[test]
+    fn starting_conversion_prompt_validation_paths() {
+        let mut app = test_app_with_sessions(vec![], vec![]);
+        app.open_convert_starting_to_project_prompt().unwrap();
+        assert!(
+            app.status
+                .message()
+                .contains("Select a starting agent first")
+        );
+        app.apply_convert_starting_to_project_prompt().unwrap();
+
+        let mut app = starting_session_app();
+        app.open_move_starting_to_project_prompt().unwrap();
+        assert!(matches!(
+            app.prompt,
+            PromptState::PickStartingProject { .. }
+        ));
+        app.prompt = PromptState::None;
+
+        app.prompt = PromptState::PromoteStartingPoint {
+            session_id: "starting-1".to_string(),
+            session_label: "Starting agent".to_string(),
+            input: TextInput::new(),
+        };
+        app.apply_convert_starting_to_project_prompt().unwrap();
+        assert!(app.status.message().contains("Enter a destination path"));
+
+        app.prompt = PromptState::PromoteStartingPoint {
+            session_id: "starting-1".to_string(),
+            session_label: "Starting agent".to_string(),
+            input: TextInput::with_text("relative/path".to_string()),
+        };
+        app.apply_convert_starting_to_project_prompt().unwrap();
+        assert!(app.status.message().contains("absolute path"));
+
+        let file_dir = tempdir().expect("tempdir");
+        let file_path = file_dir.path().join("file.txt");
+        std::fs::write(&file_path, "file").unwrap();
+        app.prompt = PromptState::PromoteStartingPoint {
+            session_id: "starting-1".to_string(),
+            session_label: "Starting agent".to_string(),
+            input: TextInput::with_text(file_path.to_string_lossy().to_string()),
+        };
+        app.apply_convert_starting_to_project_prompt().unwrap();
+        assert!(app.status.message().contains("is not a directory"));
+
+        let non_empty = file_dir.path().join("non-empty");
+        std::fs::create_dir_all(&non_empty).unwrap();
+        std::fs::write(non_empty.join("x"), "x").unwrap();
+        app.prompt = PromptState::PromoteStartingPoint {
+            session_id: "starting-1".to_string(),
+            session_label: "Starting agent".to_string(),
+            input: TextInput::with_text(non_empty.to_string_lossy().to_string()),
+        };
+        app.apply_convert_starting_to_project_prompt().unwrap();
+        assert!(app.status.message().contains("is not empty"));
+
+        let inside = app.paths.root.join("inside");
+        app.prompt = PromptState::PromoteStartingPoint {
+            session_id: "starting-1".to_string(),
+            session_label: "Starting agent".to_string(),
+            input: TextInput::with_text(inside.to_string_lossy().to_string()),
+        };
+        app.apply_convert_starting_to_project_prompt().unwrap();
+        assert!(
+            app.status
+                .message()
+                .contains("outside yvo's data directory")
+        );
+
+        let empty_dest = file_dir.path().join("empty");
+        std::fs::create_dir_all(&empty_dest).unwrap();
+        app.prompt = PromptState::PromoteStartingPoint {
+            session_id: "starting-1".to_string(),
+            session_label: "Starting agent".to_string(),
+            input: TextInput::with_text(empty_dest.to_string_lossy().to_string()),
+        };
+        // Starting conversion in flight blocks a second dispatch.
+        app.starting_conversion_in_flight = true;
+        app.apply_convert_starting_to_project_prompt().unwrap();
+        assert!(app.status.message().contains("already in progress"));
+    }
+
+    #[test]
+    fn moving_starting_agent_validates_selection_and_target_prompt() {
+        let mut app = test_app_with_sessions(vec![], vec![]);
+        app.open_move_starting_to_project_prompt().unwrap();
+        assert!(
+            app.status
+                .message()
+                .contains("Select a starting agent first")
+        );
+
+        let mut app = test_app_with_sessions(
+            vec![make_session("normal-1", "claude", "/tmp/normal")],
+            vec![make_project("project-1", "claude")],
+        );
+        select_session(&mut app, "normal-1");
+        app.open_move_starting_to_project_prompt().unwrap();
+        assert!(app.status.message().contains("Only starting agents"));
+
+        // A starting agent with no registered projects reports the empty state.
+        let starting_project = make_project(STARTING_PROJECT_ID, "claude");
+        let mut starting = make_session("starting-1", "claude", "/tmp/starting");
+        starting.project_id = STARTING_PROJECT_ID.to_string();
+        let mut app = test_app_with_sessions(vec![starting], vec![starting_project]);
+        select_session(&mut app, "starting-1");
+        app.open_move_starting_to_project_prompt().unwrap();
+        assert!(app.status.message().contains("No projects are available"));
+
+        let mut app = starting_session_app();
+        app.open_move_starting_to_project_prompt().unwrap();
+        match &mut app.prompt {
+            PromptState::PickStartingProject { selected, .. } => *selected = 99,
+            other => panic!("expected pick prompt, got {other:?}"),
+        }
+        app.apply_move_starting_to_project_prompt().unwrap();
+        assert!(app.status.message().contains("Select a project first"));
+
+        app.prompt = PromptState::PickStartingProject {
+            session_id: "starting-1".to_string(),
+            session_label: "Starting agent".to_string(),
+            projects: vec![make_project("project-1", "claude")],
+            selected: 0,
+            filter: TextInput::new(),
+        };
+        app.starting_conversion_in_flight = true;
+        app.apply_move_starting_to_project_prompt().unwrap();
+        assert!(app.status.message().contains("already in progress"));
+    }
+
+    #[test]
+    fn dispatch_starting_conversion_guards_and_finish_outcome() {
+        let mut app = test_app_with_sessions(vec![], vec![]);
+        app.dispatch_starting_conversion(
+            "missing".to_string(),
+            StartingConversionTarget::ExistingProject {
+                project: make_project("project-1", "claude"),
+            },
+        )
+        .unwrap();
+        assert!(app.status.message().contains("no longer available"));
+
+        let mut app = test_app_with_sessions(
+            vec![make_session("normal-1", "claude", "/tmp/normal")],
+            vec![make_project("project-1", "claude")],
+        );
+        app.dispatch_starting_conversion(
+            "normal-1".to_string(),
+            StartingConversionTarget::ExistingProject {
+                project: make_project("project-1", "claude"),
+            },
+        )
+        .unwrap();
+        assert!(app.status.message().contains("Only starting agents"));
+
+        let mut app = starting_session_app();
+        app.starting_conversion_in_flight = true;
+        app.dispatch_starting_conversion(
+            "starting-1".to_string(),
+            StartingConversionTarget::ExistingProject {
+                project: make_project("project-1", "claude"),
+            },
+        )
+        .unwrap();
+        assert!(app.status.message().contains("already in progress"));
+
+        // Finishing an existing-project conversion updates session/project
+        // state and selects the converted session.
+        let mut app = starting_session_app();
+        let mut converted = app.sessions[0].clone();
+        converted.project_id = "project-1".to_string();
+        converted.worktree_path = app
+            .paths
+            .worktrees_root
+            .join("converted")
+            .to_string_lossy()
+            .to_string();
+        converted.status = SessionStatus::Detached;
+        app.finish_starting_conversion(StartingConversionOutcome {
+            session: converted.clone(),
+            new_project: None,
+            status_message: "Attached starting work to project.".to_string(),
+        });
+        let stored = app.sessions.iter().find(|s| s.id == "starting-1").unwrap();
+        assert_eq!(stored.project_id, "project-1");
+        assert_eq!(stored.worktree_path, converted.worktree_path);
+        assert_eq!(
+            app.selected_session().map(|s| s.id.as_str()),
+            Some("starting-1")
+        );
+        assert!(
+            app.session_store
+                .load_sessions()
+                .unwrap()
+                .iter()
+                .any(|s| s.id == "starting-1" && s.project_id == "project-1")
+        );
+    }
+
+    #[test]
+    fn delete_project_guards_and_pending_removal() {
+        let mut app = test_app_with_sessions(vec![], vec![]);
+        app.delete_selected_project().unwrap();
+        assert!(app.status.message().contains("Select a project first"));
+
+        let mut starting_project = make_project(STARTING_PROJECT_ID, "claude");
+        starting_project.name = STARTING_PROJECT_NAME.to_string();
+        let mut app = test_app_with_sessions(vec![], vec![starting_project]);
+        app.rebuild_left_items();
+        app.select_left_target(&LeftSelectionTarget::Starting);
+        app.delete_selected_project().unwrap();
+        assert!(
+            app.status
+                .message()
+                .contains("built in and cannot be deleted")
+        );
+
+        let project = make_project("project-1", "claude");
+        let mut app = test_app_with_sessions(vec![], vec![project]);
+        let mut row = Delegation {
+            id: "d1".to_string(),
+            group_id: "group-1".to_string(),
+            parent_session_id: "parent".to_string(),
+            child_session_id: None,
+            depth: 1,
+            iteration: 1,
+            title: "Task".to_string(),
+            request_key: None,
+            brief_path: "/tmp/brief".to_string(),
+            project_id: Some("project-1".to_string()),
+            repo_path: None,
+            base_mode: BaseMode::Leading,
+            base_ref: None,
+            base_label: None,
+            requested_name: None,
+            provider: None,
+            launch_mode: None,
+            state: DelegationState::Running,
+            state_reason: None,
+            result_id: None,
+            result_status: None,
+            result_summary: None,
+            result_path: None,
+            error: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            started_at: None,
+            finished_at: None,
+            integrated_at: None,
+            integration_commit: None,
+        };
+        app.delegations.push(row.clone());
+        app.delete_selected_project().unwrap();
+        assert!(
+            app.status
+                .message()
+                .contains("Cancel this project's active delegations")
+        );
+
+        app.delegations[0].state = DelegationState::Completed;
+        app.sessions
+            .push(make_session("session-1", "claude", "/tmp/session-1"));
+        app.sessions[0].project_id = "project-1".to_string();
+        app.pending_deletions.insert("session-1".to_string());
+        app.rebuild_left_items();
+        app.select_left_target(&LeftSelectionTarget::Project("project-1".to_string()));
+        app.delete_selected_project().unwrap();
+        assert!(
+            app.status
+                .message()
+                .contains("removals or recoveries are in progress")
+        );
+
+        app.pending_deletions.clear();
+        app.pending_restorations
+            .insert("session-2".to_string(), "project-1".to_string());
+        app.delete_selected_project().unwrap();
+        assert!(
+            app.status
+                .message()
+                .contains("removals or recoveries are in progress")
+        );
+        row.state = DelegationState::Completed;
+        let _ = row;
+    }
+
+    #[test]
+    fn force_reconnect_validates_selection_and_worktree() {
+        let mut app = test_app_with_sessions(vec![], vec![]);
+        app.force_reconnect_agent().unwrap();
+        assert!(app.status.message().contains("Select an agent first"));
+
+        let project = make_project("project-1", "claude");
+        let session = make_session("session-1", "claude", "/tmp/definitely-missing-worktree");
+        let mut app = test_app_with_sessions(vec![session], vec![project]);
+        select_session(&mut app, "session-1");
+        app.force_reconnect_agent().unwrap();
+        assert!(app.status.message().contains("no longer exists"));
+    }
+
+    #[test]
+    fn pr_stack_prompt_and_clear_actions_cover_selection_states() {
+        let project = make_project("project-1", "claude");
+        let session = make_session("s1", "claude", "/tmp/worktree");
+        let mut app = test_app_with_sessions(vec![session], vec![project]);
+        app.github_integration_enabled = true;
+        app.open_link_pr_stack_parent_prompt().unwrap();
+        assert!(app.status.message().contains("Select a pull request"));
+        app.clear_selected_pr_stack_parent().unwrap();
+        assert_eq!(app.status.tone(), StatusTone::Warning);
+
+        let info = crate::model::PrInfo {
+            number: 7,
+            state: crate::model::PrState::Open,
+            title: "PR 7".to_string(),
+            host: "github.com".to_string(),
+            owner_repo: "owner/repo".to_string(),
+            url: "https://github.com/owner/repo/pull/7".to_string(),
+            is_draft: false,
+            head_ref: "branch-s1".to_string(),
+            base_ref: "main".to_string(),
+            head_repo: String::new(),
+        };
+        let key = info.key();
+        let stored = App::stored_from_pr(&info);
+        app.session_store.upsert_pull_request(&stored).unwrap();
+        app.session_store
+            .link_pull_request("s1", &key, crate::model::PrLinkSource::Discovered)
+            .unwrap();
+        app.pull_requests.insert(key.clone(), info);
+        app.pr_links.insert(
+            "s1".to_string(),
+            vec![crate::storage::StoredPrLink {
+                session_id: "s1".to_string(),
+                key: key.clone(),
+                source: crate::model::PrLinkSource::Discovered,
+            }],
+        );
+        app.rebuild_current_pr_statuses();
+        app.rebuild_left_items();
+        app.select_left_target(&LeftSelectionTarget::Session("s1".to_string()));
+        app.select_current_pr_row();
+
+        app.clear_selected_pr_stack_parent().unwrap();
+        assert!(
+            app.status
+                .message()
+                .contains("not currently part of a stack")
+        );
+
+        app.pr_stacks.insert(
+            key.clone(),
+            crate::model::PrStackEdge {
+                child: key.clone(),
+                parent: crate::model::PrKey::new("github.com", "owner/repo", 1),
+                source: crate::model::PrRelationSource::Detected,
+            },
+        );
+        app.select_current_pr_row();
+        app.clear_selected_pr_stack_parent().unwrap();
+        assert!(app.status.message().contains("stacked automatically"));
+
+        app.pr_stacks.get_mut(&key).unwrap().source = crate::model::PrRelationSource::Manual;
+        app.select_current_pr_row();
+        app.session_store
+            .upsert_pr_stack(
+                &key,
+                &crate::model::PrKey::new("github.com", "owner/repo", 1),
+                crate::model::PrRelationSource::Manual,
+            )
+            .unwrap();
+        app.clear_selected_pr_stack_parent().unwrap();
+        assert!(
+            app.status
+                .message()
+                .contains("Cleared the stack parent override")
+        );
+        app.select_current_pr_row();
+
+        app.open_link_pr_stack_parent_prompt().unwrap();
+        match &app.prompt {
+            PromptState::PullRequestInput { purpose, .. } => {
+                assert_eq!(
+                    *purpose,
+                    PullRequestPromptPurpose::LinkStackParent { child: key }
+                );
+            }
+            other => panic!("expected pull request input prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn new_agent_from_pr_prompt_checks_github_and_project_state() {
+        let project = make_project("project-1", "claude");
+        let mut app = test_app_with_sessions(vec![], vec![project]);
+        app.open_new_agent_from_pr_prompt().unwrap();
+        assert!(app.status.message().contains("requires GitHub integration"));
+
+        app.github_integration_enabled = true;
+        app.gh_status = crate::model::GhStatus::Available;
+        app.projects[0].path_missing = true;
+        app.rebuild_left_items();
+        app.select_left_target(&LeftSelectionTarget::Project("project-1".to_string()));
+        app.open_new_agent_from_pr_prompt().unwrap();
+        assert_eq!(app.status.tone(), StatusTone::Warning);
+        assert!(app.status.message().contains("path not found"));
+
+        let starting_project = make_project(STARTING_PROJECT_ID, "claude");
+        let mut app = test_app_with_sessions(vec![], vec![starting_project]);
+        app.github_integration_enabled = true;
+        app.gh_status = crate::model::GhStatus::Available;
+        app.rebuild_left_items();
+        app.select_left_target(&LeftSelectionTarget::Starting);
+        app.open_new_agent_from_pr_prompt().unwrap();
+        assert!(
+            app.status
+                .message()
+                .contains("Starting agents are not attached")
+        );
+
+        let project = make_project("project-1", "claude");
+        let mut app = test_app_with_sessions(vec![], vec![project]);
+        app.github_integration_enabled = true;
+        app.gh_status = crate::model::GhStatus::Available;
+        app.rebuild_left_items();
+        app.select_left_target(&LeftSelectionTarget::Project("project-1".to_string()));
+        app.open_new_agent_from_pr_prompt().unwrap();
+        match &app.prompt {
+            PromptState::PullRequestInput { purpose, .. } => {
+                assert_eq!(*purpose, PullRequestPromptPurpose::NewAgent);
+            }
+            other => panic!("expected PR input prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rerun_startup_command_validates_selection_and_command() {
+        let mut app = test_app_with_sessions(vec![], vec![]);
+        app.rerun_startup_command_on_agent().unwrap();
+        assert!(app.status.message().contains("Select an agent first"));
+
+        let project = make_project("project-1", "claude");
+        let session = make_session("session-1", "claude", "/tmp/worktree");
+        let mut app = test_app_with_sessions(vec![session], vec![project]);
+        select_session(&mut app, "session-1");
+        app.rerun_startup_command_on_agent().unwrap();
+        assert!(
+            app.status
+                .message()
+                .contains("does not have a startup command")
+        );
+
+        app.projects[0].startup_command = Some("  ".to_string());
+        app.rerun_startup_command_on_agent().unwrap();
+        assert!(
+            app.status
+                .message()
+                .contains("does not have a startup command")
+        );
+
+        app.sessions[0].project_id = "missing-project".to_string();
+        app.rerun_startup_command_on_agent().unwrap();
+        assert!(
+            app.status
+                .message()
+                .contains("Could not find the selected agent's project")
+        );
+    }
+
+    #[test]
+    fn open_project_browser_and_startup_logs_prompts() {
+        let mut app = test_app_with_sessions(vec![], vec![]);
+        app.open_startup_command_logs().unwrap();
+        assert!(
+            app.status
+                .message()
+                .contains("Select an agent or project first")
+        );
+
+        let start_dir = tempdir().expect("tempdir");
+        let project = make_project("project-1", "claude");
+        let mut app = test_app_with_sessions(vec![], vec![project]);
+        app.config.defaults.start_directory = Some(start_dir.path().to_string_lossy().to_string());
+        app.open_project_browser().unwrap();
+        match &app.prompt {
+            PromptState::BrowseProjects { current_dir, .. } => {
+                assert_eq!(current_dir, start_dir.path());
+            }
+            other => panic!("expected project browser, got {other:?}"),
+        }
+        assert!(app.status.message().contains("Project browser"));
+
+        app.prompt = PromptState::None;
+        app.rebuild_left_items();
+        app.select_left_target(&LeftSelectionTarget::Project("project-1".to_string()));
+        app.open_startup_command_logs().unwrap();
+        assert!(
+            app.status
+                .message()
+                .contains("Opening startup command logs")
+        );
+        app.select_startup_command_log(0);
+        app.prompt = PromptState::StartupCommandLogs(StartupCommandLogPrompt {
+            scope_label: "project".to_string(),
+            entries: Vec::new(),
+            selected: 0,
+            filter: TextInput::new(),
+            searching: false,
+            content: String::new(),
+            scroll_offset: 0,
+        });
+        assert!(
+            App::startup_command_log_filtered_indices(match &app.prompt {
+                PromptState::StartupCommandLogs(prompt) => prompt,
+                _ => unreachable!(),
+            })
+            .is_empty()
+        );
+        assert!(
+            App::startup_command_log_selected_visual_index(
+                match &app.prompt {
+                    PromptState::StartupCommandLogs(prompt) => prompt,
+                    _ => unreachable!(),
+                },
+                &[]
+            )
+            .is_none()
+        );
+        app.startup_log_viewer = Some(StartupLogViewer {
+            scope_label: "project".to_string(),
+            path: None,
+            display_name: "none".to_string(),
+            content: String::new(),
+            scroll_offset: 0,
+            search: TextInput::new(),
+            searching: false,
+        });
+        app.open_selected_startup_command_log();
+        assert!(
+            app.status
+                .message()
+                .contains("No startup command log is selected")
+        );
+        app.open_selected_startup_command_log_folder();
+        assert!(app.status.message().contains("folder is selected"));
     }
 }

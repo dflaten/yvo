@@ -954,4 +954,312 @@ mod tests {
         let response: ControlResponse = serde_json::from_str(response.trim()).unwrap();
         assert_eq!(response.code.as_deref(), Some("invalid_request"));
     }
+    fn round_trip_request(request: ControlRequest) -> serde_json::Value {
+        let encoded = serde_json::to_string(&request).expect("encode request");
+        let decoded: ControlRequest = serde_json::from_str(&encoded).expect("decode request");
+        let re_encoded = serde_json::to_string(&decoded).expect("re-encode request");
+        assert_eq!(encoded, re_encoded);
+        serde_json::from_str(&encoded).expect("parse request value")
+    }
+
+    #[test]
+    fn every_control_request_constructor_round_trips_with_expected_tags() {
+        let params = SplitOutParams {
+            source_session_id: Some("source-1".to_string()),
+            repo: Some("/tmp/repo".to_string()),
+            project: None,
+            name: Some("child".to_string()),
+            base: Some("main".to_string()),
+            provider: Some("codex".to_string()),
+            mode: Some("build".to_string()),
+            prompt: Some("do it".to_string()),
+            timeout_ms: Some(1234),
+            title: Some("Child".to_string()),
+            base_mode: Some("leading".to_string()),
+            base_session: None,
+            request_key: Some("key".to_string()),
+            no_wait: true,
+            wait_for_launch: false,
+            brief_path: Some("/tmp/brief.md".to_string()),
+            brief_sha256: Some("abc".to_string()),
+        };
+        let value = round_trip_request(ControlRequest::split_out(params.clone()));
+        assert_eq!(value["command"], "split_out");
+        assert_eq!(value["protocol"], CONTROL_PROTOCOL);
+        let value = round_trip_request(ControlRequest::delegate(params.clone()));
+        assert_eq!(value["command"], "delegate");
+        assert_eq!(value["name"], "child");
+        assert_eq!(
+            ControlCommand::Delegate(params.clone())
+                .timeout()
+                .as_millis(),
+            1234
+        );
+        assert_eq!(
+            ControlCommand::Related {
+                source_session_id: None
+            }
+            .timeout(),
+            DEFAULT_CONTROL_TIMEOUT
+        );
+
+        let result = DelegationResult {
+            result_id: "result-1".to_string(),
+            status: "success".to_string(),
+            summary: "done".to_string(),
+            details: "details".to_string(),
+            tests: Vec::new(),
+            blockers: Vec::new(),
+            suggested_followups: Vec::new(),
+            artifacts: Vec::new(),
+            reported_at: None,
+        };
+        let cases = [
+            (
+                ControlRequest::delegation_status(
+                    Some("source".to_string()),
+                    Some("session".to_string()),
+                    Some("delegation".to_string()),
+                ),
+                "delegation_status",
+            ),
+            (
+                ControlRequest::delegation_result(
+                    Some("source".to_string()),
+                    None,
+                    Some("delegation".to_string()),
+                ),
+                "delegation_result",
+            ),
+            (
+                ControlRequest::delegation_finish(
+                    Some("source".to_string()),
+                    None,
+                    Some("delegation".to_string()),
+                    result.clone(),
+                    Some("/tmp/result.json".to_string()),
+                ),
+                "delegation_finish",
+            ),
+            (
+                ControlRequest::delegation_followup(
+                    Some("source".to_string()),
+                    None,
+                    Some("delegation".to_string()),
+                    "follow up".to_string(),
+                    true,
+                ),
+                "delegation_followup",
+            ),
+            (
+                ControlRequest::delegation_message(
+                    Some("source".to_string()),
+                    None,
+                    Some("delegation".to_string()),
+                    "hello".to_string(),
+                    false,
+                ),
+                "delegation_followup",
+            ),
+            (
+                ControlRequest::delegation_cancel(
+                    Some("source".to_string()),
+                    None,
+                    Some("delegation".to_string()),
+                    true,
+                ),
+                "delegation_cancel",
+            ),
+            (
+                ControlRequest::delegation_retry("delegation".to_string()),
+                "delegation_retry",
+            ),
+            (
+                ControlRequest::delegation_integrate(
+                    Some("source".to_string()),
+                    "session".to_string(),
+                ),
+                "delegation_integrate",
+            ),
+            (
+                ControlRequest::related(Some("source".to_string())),
+                "related",
+            ),
+            (
+                ControlRequest::pull_requests(Some("source".to_string())),
+                "pull_requests",
+            ),
+            (
+                ControlRequest::link_pull_request(Some("source".to_string()), "42".to_string()),
+                "link_pull_request",
+            ),
+        ];
+        for (request, expected_tag) in cases {
+            let value = round_trip_request(request);
+            assert_eq!(value["command"], expected_tag);
+            assert_eq!(value["protocol"], CONTROL_PROTOCOL);
+        }
+
+        let followup = round_trip_request(ControlRequest::delegation_followup(
+            None,
+            None,
+            None,
+            "text".to_string(),
+            true,
+        ));
+        assert_eq!(followup["message_only"], false);
+        let message = round_trip_request(ControlRequest::delegation_message(
+            None,
+            None,
+            None,
+            "text".to_string(),
+            true,
+        ));
+        assert_eq!(message["message_only"], true);
+
+        // Older clients may omit message_only; it must default to a plain follow-up.
+        let legacy_followup: ControlRequest = serde_json::from_str(
+            r#"{"protocol":1,"command":"delegation_followup","source_session_id":null,"session_id":null,"delegation_id":"d1","text":"hi","submit":true}"#,
+        )
+        .expect("legacy followup parses");
+        match legacy_followup.command {
+            ControlCommand::DelegationFollowup { message_only, .. } => assert!(!message_only),
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn control_server_rejects_protocol_mismatch_and_shutdown_requests() {
+        let dir = tempdir().unwrap();
+        let (server, rx) = test_server(dir.path());
+        let mut stream = UnixStream::connect(server.path()).unwrap();
+        let request = serde_json::json!({
+            "protocol": 999,
+            "command": "related",
+            "source_session_id": "s1"
+        });
+        writeln!(stream, "{request}").unwrap();
+        let mut response = String::new();
+        BufReader::new(stream)
+            .read_to_string(&mut response)
+            .unwrap();
+        let response: ControlResponse = serde_json::from_str(response.trim()).unwrap();
+        assert_eq!(response.code.as_deref(), Some("protocol_mismatch"));
+        assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+
+        let (tx, rx2) = mpsc::channel();
+        let dir = tempdir().unwrap();
+        let server2 = ControlServer::start(dir.path().join("yvo.sock"), tx).unwrap();
+        drop(rx2);
+        let response = send_request(
+            server2.path(),
+            &ControlRequest::related(Some("s1".to_string())),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(!response.ok);
+        assert_eq!(response.code.as_deref(), Some("not_running"));
+    }
+
+    #[test]
+    fn control_server_reports_timeouts_for_slow_handlers() {
+        let dir = tempdir().unwrap();
+        let (server, rx) = test_server(dir.path());
+        let socket = server.path().to_path_buf();
+        let client = thread::spawn(move || {
+            let request = ControlRequest::split_out(SplitOutParams {
+                timeout_ms: Some(20),
+                ..Default::default()
+            });
+            send_request(&socket, &request, Duration::from_secs(2))
+        });
+        let incoming = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        // Intentionally keep `incoming.respond` alive and unanswered so the
+        // server's response timeout branch is exercised.
+        let response = client.join().unwrap().unwrap();
+        assert!(!response.ok);
+        assert_eq!(response.code.as_deref(), Some("timeout"));
+        drop(incoming);
+    }
+
+    #[test]
+    fn write_response_replaces_oversized_responses_with_an_error() {
+        let (server, client) = UnixStream::pair().unwrap();
+        let huge =
+            ControlResponse::success().with_message("x".repeat(MAX_CONTROL_MESSAGE_BYTES + 10));
+        write_response(server, &huge).unwrap();
+        let mut line = String::new();
+        BufReader::new(client).read_line(&mut line).unwrap();
+        let response: ControlResponse = serde_json::from_str(line.trim()).unwrap();
+        assert!(!response.ok);
+        assert_eq!(response.code.as_deref(), Some("response_too_large"));
+    }
+
+    #[test]
+    fn send_request_reports_connection_closed_and_invalid_responses() {
+        let dir = tempdir().unwrap();
+        let missing = dir.path().join("missing.sock");
+        let err = send_request(
+            &missing,
+            &ControlRequest::related(Some("s1".to_string())),
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("could not connect to yvo"));
+
+        let socket = dir.path().join("closed.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let handle = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            drop(reader);
+        });
+        let err = send_request(
+            &socket,
+            &ControlRequest::related(Some("s1".to_string())),
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
+        handle.join().unwrap();
+        assert!(err.to_string().contains("without a response"));
+
+        let socket = dir.path().join("bad-json.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(b"not json\n").unwrap();
+            stream.flush().unwrap();
+        });
+        let err = send_request(
+            &socket,
+            &ControlRequest::related(Some("s1".to_string())),
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
+        handle.join().unwrap();
+        assert!(err.to_string().contains("invalid control response JSON"));
+
+        let socket = dir.path().join("wrong-protocol.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut response = serde_json::to_vec(&ControlResponse::success()).unwrap();
+            let mut value: serde_json::Value = serde_json::from_slice(&response).unwrap();
+            value["protocol"] = serde_json::json!(2);
+            response = serde_json::to_vec(&value).unwrap();
+            stream.write_all(&response).unwrap();
+            stream.write_all(b"\n").unwrap();
+            stream.flush().unwrap();
+        });
+        let err = send_request(
+            &socket,
+            &ControlRequest::related(Some("s1".to_string())),
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
+        handle.join().unwrap();
+        assert!(err.to_string().contains("control protocol"));
+    }
 }

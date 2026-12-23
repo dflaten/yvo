@@ -34,7 +34,7 @@ impl App {
         }
     }
 
-    fn handle_control_request(&mut self, incoming: IncomingControlRequest) {
+    pub(crate) fn handle_control_request(&mut self, incoming: IncomingControlRequest) {
         let IncomingControlRequest { request, respond } = incoming;
         if matches!(
             &request.command,
@@ -2281,4 +2281,1584 @@ pub(crate) fn delegation_control_env(
             request.source_session.branch_name.clone(),
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::test_support::{new_test_app, test_bindings, test_project, test_session};
+    use crate::ipc::{CONTROL_PROTOCOL, ControlCommand, ControlRequest, SplitOutParams};
+    use crate::model::{AgentGroup, Delegation, DelegationResult, DelegationState};
+
+    fn new_control_app() -> App {
+        let project = test_project("project-1", "demo", "/tmp/project");
+        let session = test_session("source-1", "project-1", "/tmp/worktree-source");
+        let mut app = new_test_app(test_bindings(), vec![project], vec![session]);
+        app.config.agent_control.enabled = true;
+        app.config.orchestration.enabled = true;
+        app.config.orchestration.allow_same_repo = true;
+        app.config.orchestration.allow_nested = true;
+        app.config.orchestration.allow_parent_snapshot = true;
+        app
+    }
+
+    fn delegation(
+        id: &str,
+        parent_session_id: &str,
+        child_session_id: Option<&str>,
+        state: DelegationState,
+    ) -> Delegation {
+        let now = Utc::now();
+        Delegation {
+            id: id.to_string(),
+            group_id: "group-1".to_string(),
+            parent_session_id: parent_session_id.to_string(),
+            child_session_id: child_session_id.map(str::to_string),
+            depth: 1,
+            iteration: 1,
+            title: format!("Task {id}"),
+            request_key: Some(format!("key-{id}")),
+            brief_path: format!("/tmp/delegations/{id}/brief.md"),
+            project_id: Some("project-1".to_string()),
+            repo_path: Some("/tmp/project".to_string()),
+            base_mode: BaseMode::Leading,
+            base_ref: None,
+            base_label: Some("main".to_string()),
+            requested_name: Some(format!("child-{id}")),
+            provider: Some("codex".to_string()),
+            launch_mode: None,
+            state,
+            state_reason: None,
+            result_id: None,
+            result_status: None,
+            result_summary: None,
+            result_path: None,
+            error: None,
+            created_at: now,
+            updated_at: now,
+            started_at: None,
+            finished_at: None,
+            integrated_at: None,
+            integration_commit: None,
+        }
+    }
+
+    fn add_group(app: &mut App) -> AgentGroup {
+        let mut group = AgentGroup::new("Mission".to_string(), Some("source-1".to_string()));
+        group.id = "group-1".to_string();
+        app.groups.push(group.clone());
+        group
+    }
+
+    fn store_delegation(app: &mut App, delegation: Delegation) {
+        app.session_store
+            .upsert_delegation(&delegation)
+            .expect("persist delegation");
+        app.delegations.push(delegation);
+    }
+
+    fn send_control(app: &mut App, command: ControlCommand) -> ControlResponse {
+        let (tx, rx) = mpsc::channel();
+        app.handle_control_request(IncomingControlRequest {
+            request: ControlRequest {
+                protocol: CONTROL_PROTOCOL,
+                command,
+            },
+            respond: tx,
+        });
+        rx.try_recv().expect("synchronous control response")
+    }
+
+    fn call_split_out(app: &mut App, params: SplitOutParams) -> ControlResponse {
+        let (tx, rx) = mpsc::channel();
+        app.handle_split_out_request(params, tx, false);
+        rx.try_recv().expect("synchronous split-out response")
+    }
+
+    fn base_params() -> SplitOutParams {
+        SplitOutParams {
+            source_session_id: Some("source-1".to_string()),
+            repo: None,
+            project: None,
+            name: Some("child-work".to_string()),
+            base: None,
+            provider: None,
+            mode: None,
+            prompt: Some("Do the task".to_string()),
+            timeout_ms: None,
+            title: Some("Child work".to_string()),
+            base_mode: None,
+            base_session: None,
+            request_key: Some("key-child".to_string()),
+            no_wait: true,
+            wait_for_launch: false,
+            brief_path: None,
+            brief_sha256: None,
+        }
+    }
+
+    fn plan_for(app: &App, request_id: &str, delegation_id: &str) -> SplitOutPlan {
+        SplitOutPlan {
+            request_id: request_id.to_string(),
+            delegation_id: delegation_id.to_string(),
+            source_session_id: "source-1".to_string(),
+            project: test_project("project-1", "demo", "/tmp/project"),
+            project_is_new: false,
+            base_branch: Some("main".to_string()),
+            base_ref: Some("abc123".to_string()),
+            base_label: "main @ abc123".to_string(),
+            depth: 1,
+            brief_path: app
+                .paths
+                .root
+                .join("delegations")
+                .join(delegation_id)
+                .join("brief.md")
+                .to_string_lossy()
+                .to_string(),
+            name: Some("child-work".to_string()),
+            provider: Some(ProviderKind::from_str("codex")),
+            launch_mode: None,
+        }
+    }
+
+    fn result(status: &str, summary: &str) -> DelegationResult {
+        DelegationResult {
+            result_id: "result-1".to_string(),
+            status: status.to_string(),
+            summary: summary.to_string(),
+            details: String::new(),
+            tests: Vec::new(),
+            blockers: Vec::new(),
+            suggested_followups: Vec::new(),
+            artifacts: Vec::new(),
+            reported_at: None,
+        }
+    }
+
+    fn spawn_sleeper() -> PtyClient {
+        PtyClient::spawn(
+            "sh",
+            &["-c".to_string(), "sleep 30".to_string()],
+            Path::new("/tmp"),
+            10,
+            10,
+            100,
+        )
+        .expect("spawn sleeper")
+    }
+
+    #[test]
+    fn disabled_agent_control_returns_error_for_every_command() {
+        let mut app = new_control_app();
+        app.config.agent_control.enabled = false;
+        let response = send_control(
+            &mut app,
+            ControlCommand::Related {
+                source_session_id: Some("source-1".to_string()),
+            },
+        );
+        assert!(!response.ok);
+        assert_eq!(response.code.as_deref(), Some("disabled"));
+        assert!(response.error.unwrap_or_default().contains("agent_control"));
+    }
+
+    #[test]
+    fn control_request_dispatch_covers_related_and_drain() {
+        let mut app = new_control_app();
+        let (_tx, rx) = mpsc::channel();
+        app.control_rx = Some(rx);
+        app.drain_control_requests();
+
+        let response = send_control(
+            &mut app,
+            ControlCommand::Related {
+                source_session_id: Some("missing".to_string()),
+            },
+        );
+        assert!(!response.ok);
+        assert_eq!(response.code.as_deref(), Some("invalid_source"));
+
+        let group = add_group(&mut app);
+        app.sessions[0].group_id = Some(group.id.clone());
+        let child = test_session("child-1", "project-1", "/tmp/worktree-child");
+        app.sessions.push(child);
+        app.sessions[1].group_id = Some(group.id.clone());
+        let response = send_control(
+            &mut app,
+            ControlCommand::Related {
+                source_session_id: Some("source-1".to_string()),
+            },
+        );
+        assert!(response.ok);
+        assert_eq!(response.related.len(), 2);
+        assert!(response.related.iter().any(|agent| agent.is_origin));
+    }
+
+    #[test]
+    fn start_control_server_starts_and_reports_errors() {
+        let mut app = new_control_app();
+        app.start_control_server();
+        assert!(app.control_server.is_some());
+        assert!(app.control_rx.is_some());
+
+        let mut bad_app = new_control_app();
+        let regular = bad_app.paths.root.join("not-a-socket");
+        fs::write(&regular, "keep").expect("write regular file");
+        bad_app.paths.control_socket_path = regular;
+        bad_app.start_control_server();
+        assert!(bad_app.control_server.is_none());
+        assert_eq!(bad_app.status.tone(), StatusTone::Warning);
+    }
+
+    #[test]
+    fn link_pull_request_validates_source_session_and_project() {
+        let mut app = new_control_app();
+        let response = send_control(
+            &mut app,
+            ControlCommand::LinkPullRequest {
+                source_session_id: None,
+                input: "1".to_string(),
+            },
+        );
+        assert_eq!(response.code.as_deref(), Some("invalid_source"));
+
+        let response = send_control(
+            &mut app,
+            ControlCommand::LinkPullRequest {
+                source_session_id: Some("ghost".to_string()),
+                input: "1".to_string(),
+            },
+        );
+        assert!(
+            response
+                .error
+                .unwrap_or_default()
+                .contains("no longer exists")
+        );
+
+        let archived = test_session("archived-1", "project-1", "/tmp/archived");
+        app.archived_sessions.push(archived);
+        let response = send_control(
+            &mut app,
+            ControlCommand::LinkPullRequest {
+                source_session_id: Some("archived-1".to_string()),
+                input: "1".to_string(),
+            },
+        );
+        assert!(response.error.unwrap_or_default().contains("archived"));
+
+        let orphan = test_session("orphan-1", "missing-project", "/tmp/orphan");
+        app.sessions.push(orphan);
+        let response = send_control(
+            &mut app,
+            ControlCommand::LinkPullRequest {
+                source_session_id: Some("orphan-1".to_string()),
+                input: "1".to_string(),
+            },
+        );
+        assert_eq!(response.code.as_deref(), Some("invalid_project"));
+    }
+
+    #[test]
+    fn split_out_validates_configuration_targets_and_inputs() {
+        let mut app = new_control_app();
+        app.config.orchestration.enabled = false;
+        let response = call_split_out(&mut app, base_params());
+        assert_eq!(response.code.as_deref(), Some("disabled"));
+
+        app.config.orchestration.enabled = true;
+        let mut params = base_params();
+        params.base_mode = Some("weird".to_string());
+        let response = call_split_out(&mut app, params);
+        assert_eq!(response.code.as_deref(), Some("invalid_base_mode"));
+
+        let mut params = base_params();
+        params.base_mode = Some("ref".to_string());
+        let response = call_split_out(&mut app, params);
+        assert_eq!(response.code.as_deref(), Some("invalid_base"));
+
+        let mut params = base_params();
+        params.base_mode = Some("sibling-head".to_string());
+        let response = call_split_out(&mut app, params);
+        assert_eq!(response.code.as_deref(), Some("invalid_base"));
+
+        app.config.orchestration.allow_parent_snapshot = false;
+        let mut params = base_params();
+        params.base_mode = Some("parent-snapshot".to_string());
+        let response = call_split_out(&mut app, params);
+        assert_eq!(response.code.as_deref(), Some("invalid_base"));
+
+        let mut params = base_params();
+        params.provider = Some("missing".to_string());
+        let response = call_split_out(&mut app, params);
+        assert_eq!(response.code.as_deref(), Some("provider_not_configured"));
+
+        let mut params = base_params();
+        params.name = Some("bad name!".to_string());
+        let response = call_split_out(&mut app, params);
+        assert_eq!(response.code.as_deref(), Some("invalid_name"));
+
+        let mut params = base_params();
+        params.source_session_id = None;
+        let response = call_split_out(&mut app, params);
+        assert_eq!(response.code.as_deref(), Some("invalid_request"));
+
+        let mut params = base_params();
+        params.source_session_id = Some("ghost".to_string());
+        let response = call_split_out(&mut app, params);
+        assert_eq!(response.code.as_deref(), Some("invalid_source"));
+    }
+
+    #[test]
+    fn split_out_queues_delegation_and_writes_brief() {
+        let mut app = new_control_app();
+        app.create_agent_in_flight = true;
+        let response = call_split_out(&mut app, base_params());
+        assert!(response.ok, "response: {response:?}");
+        let delegation_id = response.delegation_id.expect("delegation id");
+        assert_eq!(response.delegation_state.as_deref(), Some("queued"));
+        assert_eq!(app.delegations.len(), 1);
+        let row = &app.delegations[0];
+        assert_eq!(row.id, delegation_id);
+        assert_eq!(row.state, DelegationState::Queued);
+        assert_eq!(row.depth, 1);
+        assert!(app.groups.iter().any(|group| group.id == row.group_id));
+        assert_eq!(
+            app.sessions[0].group_id.as_deref(),
+            Some(row.group_id.as_str())
+        );
+        assert!(app.session_store.load_delegations().unwrap().len() == 1);
+        assert_eq!(app.delegation_queue.len(), 1);
+        assert!(
+            app.delegation_request_ids
+                .values()
+                .any(|id| id == &delegation_id)
+        );
+        let brief = fs::read_to_string(&row.brief_path).expect("brief file");
+        assert!(brief.contains("Do the task"));
+        assert!(brief.contains("## Mission rules"));
+        assert!(brief.contains("## Completion contract"));
+    }
+
+    #[test]
+    fn split_out_duplicate_request_returns_existing_delegation() {
+        let mut app = new_control_app();
+        add_group(&mut app);
+        let mut existing = delegation("d-existing", "source-1", None, DelegationState::Queued);
+        existing.request_key = Some("key-child".to_string());
+        store_delegation(&mut app, existing);
+        app.create_agent_in_flight = true;
+        let response = call_split_out(&mut app, base_params());
+        assert!(response.ok);
+        assert_eq!(response.delegation_id.as_deref(), Some("d-existing"));
+        assert!(
+            response
+                .message
+                .unwrap_or_default()
+                .contains("already exists")
+        );
+        assert_eq!(app.delegations.len(), 1);
+        assert!(app.delegation_queue.is_empty());
+    }
+
+    #[test]
+    fn split_out_policy_limits_reject_requests() {
+        let mut app = new_control_app();
+        app.create_agent_in_flight = true;
+        app.config.orchestration.max_depth = 0;
+        let response = call_split_out(&mut app, base_params());
+        assert_eq!(response.code.as_deref(), Some("policy_rejected"));
+        assert!(response.error.unwrap_or_default().contains("max_depth"));
+
+        let mut app = new_control_app();
+        app.create_agent_in_flight = true;
+        app.config.orchestration.max_children_per_agent = 0;
+        let response = call_split_out(&mut app, base_params());
+        assert!(
+            response
+                .error
+                .unwrap_or_default()
+                .contains("max_children_per_agent")
+        );
+
+        let mut app = new_control_app();
+        app.create_agent_in_flight = true;
+        app.config.orchestration.max_active_descendants_per_mission = 0;
+        let response = call_split_out(&mut app, base_params());
+        assert!(
+            response
+                .error
+                .unwrap_or_default()
+                .contains("max_active_descendants_per_mission")
+        );
+
+        let mut app = new_control_app();
+        app.create_agent_in_flight = true;
+        app.config.orchestration.max_total_descendants_per_mission = 0;
+        let response = call_split_out(&mut app, base_params());
+        assert!(
+            response
+                .error
+                .unwrap_or_default()
+                .contains("max_total_descendants_per_mission")
+        );
+
+        let mut app = new_control_app();
+        app.create_agent_in_flight = true;
+        app.config.orchestration.allow_same_repo = false;
+        let response = call_split_out(&mut app, base_params());
+        assert!(
+            response
+                .error
+                .unwrap_or_default()
+                .contains("allow_same_repo")
+        );
+
+        let mut app = new_control_app();
+        app.create_agent_in_flight = true;
+        app.config.orchestration.allow_nested = false;
+        add_group(&mut app);
+        store_delegation(
+            &mut app,
+            delegation(
+                "d-parent",
+                "grandparent",
+                Some("source-1"),
+                DelegationState::Running,
+            ),
+        );
+        let response = call_split_out(&mut app, base_params());
+        assert!(response.error.unwrap_or_default().contains("allow_nested"));
+    }
+
+    #[test]
+    fn prepare_delegation_brief_handles_staged_input_and_size_limits() {
+        let mut app = new_control_app();
+        let outside = app.paths.root.join("outside.md");
+        fs::write(&outside, "text").expect("write outside");
+        let dest = app.paths.root.join("delegations/d1/brief.md");
+        let mut params = base_params();
+        params.brief_path = Some(outside.to_string_lossy().to_string());
+        let err = app.prepare_delegation_brief(&params, &dest).unwrap_err();
+        assert!(err.to_string().contains("outside"));
+
+        let pending = app.paths.root.join("delegations/pending");
+        fs::create_dir_all(&pending).expect("pending dir");
+        app.config.orchestration.brief_max_bytes = 4;
+        let too_big = pending.join("big.md");
+        fs::write(&too_big, "12345").expect("write big");
+        let mut params = base_params();
+        params.brief_path = Some(too_big.to_string_lossy().to_string());
+        let err = app.prepare_delegation_brief(&params, &dest).unwrap_err();
+        assert!(err.to_string().contains("too large"));
+
+        let mut params = base_params();
+        params.prompt = Some("12345".to_string());
+        let err = app.prepare_delegation_brief(&params, &dest).unwrap_err();
+        assert!(err.to_string().contains("too large"));
+
+        app.config.orchestration.brief_max_bytes = 1024;
+        let mut params = base_params();
+        params.prompt = Some("  ".to_string());
+        app.prepare_delegation_brief(&params, &dest)
+            .expect("empty brief");
+        let written = fs::read_to_string(&dest).expect("brief output");
+        assert!(written.contains("(No brief was supplied.)"));
+
+        let staged = pending.join("good.md");
+        fs::write(&staged, "staged text").expect("write staged");
+        let mut params = base_params();
+        params.brief_path = Some(staged.to_string_lossy().to_string());
+        app.prepare_delegation_brief(&params, &dest)
+            .expect("staged brief");
+        let written = fs::read_to_string(&dest).expect("brief output");
+        assert!(written.starts_with("staged text"));
+        assert!(!staged.exists(), "staged file should be consumed");
+    }
+
+    #[test]
+    fn update_delegation_state_persists_and_stamps_running() {
+        let mut app = new_control_app();
+        add_group(&mut app);
+        store_delegation(
+            &mut app,
+            delegation("d1", "source-1", None, DelegationState::Queued),
+        );
+        app.update_delegation_state("d1", DelegationState::Running, Some("started".to_string()));
+        let row = app.delegations.iter().find(|d| d.id == "d1").unwrap();
+        assert_eq!(row.state, DelegationState::Running);
+        assert_eq!(row.state_reason.as_deref(), Some("started"));
+        assert!(row.started_at.is_some());
+        let stored = app.session_store.load_delegations().unwrap();
+        assert_eq!(stored[0].state, DelegationState::Running);
+        app.update_delegation_state("missing", DelegationState::Failed, None);
+    }
+
+    #[test]
+    fn split_out_prepared_handles_missing_and_cancelled_plans() {
+        let mut app = new_control_app();
+        let (tx, rx) = mpsc::channel();
+        app.pending_control_responses
+            .insert("req-1".to_string(), tx);
+        app.split_out_in_flight = true;
+        app.handle_split_out_prepared(plan_for(&app, "req-1", "missing"));
+        let response = rx.try_recv().expect("cancelled response");
+        assert_eq!(response.code.as_deref(), Some("cancelled"));
+        assert!(!app.split_out_in_flight);
+
+        let mut app = new_control_app();
+        add_group(&mut app);
+        store_delegation(
+            &mut app,
+            delegation("d1", "source-1", None, DelegationState::Cancelled),
+        );
+        let (tx, rx) = mpsc::channel();
+        app.pending_control_responses
+            .insert("req-2".to_string(), tx);
+        app.split_out_in_flight = true;
+        app.handle_split_out_prepared(plan_for(&app, "req-2", "d1"));
+        let response = rx.try_recv().expect("cancelled response");
+        assert_eq!(response.code.as_deref(), Some("cancelled"));
+    }
+
+    #[test]
+    fn split_out_prepared_updates_delegation_and_queues_when_slot_busy() {
+        let mut app = new_control_app();
+        add_group(&mut app);
+        store_delegation(
+            &mut app,
+            delegation("d1", "source-1", None, DelegationState::Preparing),
+        );
+        app.create_agent_in_flight = true;
+        app.handle_split_out_prepared(plan_for(&app, "req-1", "d1"));
+        let row = app.delegations.iter().find(|d| d.id == "d1").unwrap();
+        assert_eq!(row.project_id.as_deref(), Some("project-1"));
+        assert_eq!(row.repo_path.as_deref(), Some("/tmp/project"));
+        assert_eq!(row.base_ref.as_deref(), Some("abc123"));
+        assert_eq!(row.base_label.as_deref(), Some("main @ abc123"));
+        assert_eq!(row.provider.as_deref(), Some("codex"));
+        assert_eq!(row.state, DelegationState::Preparing);
+        assert_eq!(app.pending_delegation_plans.len(), 1);
+        assert_eq!(app.pending_delegation_plans[0].delegation_id, "d1");
+    }
+
+    #[test]
+    fn finish_pending_split_out_registration_resumes_or_fails() {
+        let mut app = new_control_app();
+        let plan = plan_for(&app, "req-1", "d1");
+        app.pending_split_out = Some(plan.clone());
+        let other = crate::app::ProjectPersistenceAction::Add {
+            project: test_project("other", "Other", "/tmp/other"),
+            status_message: "done".to_string(),
+            quiet: true,
+        };
+        app.finish_pending_split_out_registration(&other, &Ok(()));
+        assert!(app.pending_split_out.is_some());
+
+        let action = crate::app::ProjectPersistenceAction::Add {
+            project: plan.project.clone(),
+            status_message: "done".to_string(),
+            quiet: true,
+        };
+        let (tx, rx) = mpsc::channel();
+        app.pending_control_responses
+            .insert("req-1".to_string(), tx);
+        app.delegation_request_ids
+            .insert("req-1".to_string(), "d1".to_string());
+        add_group(&mut app);
+        store_delegation(
+            &mut app,
+            delegation("d1", "source-1", None, DelegationState::Preparing),
+        );
+        app.finish_pending_split_out_registration(&action, &Err("boom".to_string()));
+        let response = rx.try_recv().expect("failure response");
+        assert_eq!(response.code.as_deref(), Some("registration_failed"));
+        assert!(app.pending_split_out.is_none());
+        let row = app.delegations.iter().find(|d| d.id == "d1").unwrap();
+        assert_eq!(row.state, DelegationState::Failed);
+        assert_eq!(row.state_reason.as_deref(), Some("registration_failed"));
+        assert_eq!(app.status.tone(), StatusTone::Error);
+
+        let mut app = new_control_app();
+        let plan = plan_for(&app, "req-2", "d2");
+        app.pending_split_out = Some(plan.clone());
+        add_group(&mut app);
+        store_delegation(
+            &mut app,
+            delegation("d2", "source-1", None, DelegationState::Preparing),
+        );
+        app.create_agent_in_flight = true;
+        let action = crate::app::ProjectPersistenceAction::Add {
+            project: plan.project.clone(),
+            status_message: "done".to_string(),
+            quiet: true,
+        };
+        app.finish_pending_split_out_registration(&action, &Ok(()));
+        assert!(app.pending_split_out.is_none());
+        assert_eq!(app.pending_delegation_plans.len(), 1);
+    }
+
+    #[test]
+    fn fail_abandon_and_complete_split_out_update_status_and_responses() {
+        let mut app = new_control_app();
+        add_group(&mut app);
+        store_delegation(
+            &mut app,
+            delegation("d1", "source-1", None, DelegationState::Starting),
+        );
+        let (tx, rx) = mpsc::channel();
+        app.pending_control_responses
+            .insert("req-1".to_string(), tx);
+        app.delegation_request_ids
+            .insert("req-1".to_string(), "d1".to_string());
+        app.split_out_in_flight = true;
+        app.split_out_create_started = true;
+        app.fail_split_out("req-1", "dispatch_failed", "boom");
+        assert_eq!(
+            rx.try_recv().unwrap().code.as_deref(),
+            Some("dispatch_failed")
+        );
+        assert_eq!(app.status.tone(), StatusTone::Error);
+        assert!(!app.split_out_in_flight);
+        assert!(!app.split_out_create_started);
+        let row = app.delegations.iter().find(|d| d.id == "d1").unwrap();
+        assert_eq!(row.state, DelegationState::Failed);
+        assert_eq!(row.error.as_deref(), Some("boom"));
+
+        let mut app = new_control_app();
+        let (tx, rx) = mpsc::channel();
+        app.pending_control_responses
+            .insert("req-2".to_string(), tx);
+        app.split_out_in_flight = true;
+        app.abandon_split_out("req-2");
+        assert_eq!(rx.try_recv().unwrap().code.as_deref(), Some("cancelled"));
+        assert_eq!(app.status.tone(), StatusTone::Info);
+
+        let mut app = new_control_app();
+        let (tx, rx) = mpsc::channel();
+        app.pending_control_responses
+            .insert("req-3".to_string(), tx);
+        app.split_out_in_flight = true;
+        let mut response = ControlResponse::success().with_message("launched with warning");
+        response.status = Some("launched_with_startup_warning".to_string());
+        app.complete_split_out("req-3", response);
+        assert!(rx.try_recv().unwrap().ok);
+        assert_eq!(app.status.tone(), StatusTone::Warning);
+
+        let mut app = new_control_app();
+        let (tx, rx) = mpsc::channel();
+        app.pending_control_responses
+            .insert("req-4".to_string(), tx);
+        app.complete_split_out("req-4", ControlResponse::success().with_message("launched"));
+        assert!(rx.try_recv().unwrap().ok);
+        assert_eq!(app.status.tone(), StatusTone::Info);
+    }
+
+    #[test]
+    fn control_response_for_session_includes_group_and_delegation_details() {
+        let mut app = new_control_app();
+        let group = add_group(&mut app);
+        app.sessions[0].group_id = Some(group.id.clone());
+        let mut row = delegation(
+            "d1",
+            "source-1",
+            Some("source-1"),
+            DelegationState::Completed,
+        );
+        row.result_summary = Some("All done".to_string());
+        row.result_path = Some("/tmp/result.json".to_string());
+        store_delegation(&mut app, row);
+        let session = app.sessions[0].clone();
+        let project = app.projects[0].clone();
+        let response = app.control_response_for_session(&session, &project, true);
+        assert!(response.ok);
+        assert_eq!(response.session_id.as_deref(), Some("source-1"));
+        assert_eq!(response.group_id.as_deref(), Some("group-1"));
+        assert_eq!(response.group_label.as_deref(), Some("branch-source-1"));
+        assert_eq!(response.project.as_deref(), Some("demo"));
+        assert_eq!(response.project_added, Some(true));
+        assert_eq!(response.delegation_id.as_deref(), Some("d1"));
+        assert_eq!(response.delegation_state.as_deref(), Some("completed"));
+        assert_eq!(response.result_summary.as_deref(), Some("All done"));
+        assert_eq!(response.result_path.as_deref(), Some("/tmp/result.json"));
+
+        app.sessions[0].group_id = None;
+        app.delegations.clear();
+        let response = app.control_response_for_session(&app.sessions[0], &project, false);
+        assert!(response.group_label.is_none());
+        assert!(response.delegation_id.is_none());
+    }
+
+    #[test]
+    fn delegation_status_and_result_responses_cover_lookup_paths() {
+        let mut app = new_control_app();
+        let response = app.delegation_status_response(None, None, None);
+        assert_eq!(response.code.as_deref(), Some("invalid_target"));
+        let response = app.delegation_status_response(None, None, Some("missing"));
+        assert_eq!(response.code.as_deref(), Some("delegation_not_found"));
+
+        add_group(&mut app);
+        let mut child = test_session("child-1", "project-1", "/tmp/worktree-child");
+        child.group_id = Some("group-1".to_string());
+        app.sessions.push(child);
+        let mut d1 = delegation(
+            "d1",
+            "source-1",
+            Some("child-1"),
+            DelegationState::Completed,
+        );
+        d1.result_summary = Some("done".to_string());
+        d1.result_path = Some("/tmp/done.json".to_string());
+        store_delegation(&mut app, d1);
+        let response = app.delegation_status_response(Some("source-1"), None, None);
+        assert!(response.ok);
+        assert_eq!(response.delegations.len(), 1);
+        assert_eq!(
+            response.delegations[0].project_name.as_deref(),
+            Some("demo")
+        );
+        assert_eq!(
+            response.delegations[0].branch.as_deref(),
+            Some("branch-child-1")
+        );
+        assert_eq!(
+            response.delegations[0].worktree.as_deref(),
+            Some("/tmp/worktree-child")
+        );
+
+        let response = app.delegation_result_response(Some("child-1"), None, None);
+        assert!(response.ok);
+        assert_eq!(response.result_summary.as_deref(), Some("done"));
+        assert_eq!(response.result_path.as_deref(), Some("/tmp/done.json"));
+
+        let response = app.delegation_result_response(None, None, Some("missing"));
+        assert_eq!(response.code.as_deref(), Some("delegation_not_found"));
+
+        let mut active = delegation("d2", "source-1", None, DelegationState::Running);
+        active.result_summary = None;
+        active.result_path = None;
+        store_delegation(&mut app, active);
+        let response = app.delegation_result_response(None, None, Some("d2"));
+        assert!(response.ok);
+        assert!(response.result_path.is_none());
+
+        let dir = app.paths.root.join("delegations/d3");
+        fs::create_dir_all(&dir).expect("result dir");
+        fs::write(dir.join("result-1.json"), "{}").expect("iteration result");
+        let mut historical = delegation("d3", "source-1", None, DelegationState::Completed);
+        historical.iteration = 2;
+        store_delegation(&mut app, historical);
+        let response = app.delegation_result_response(None, None, Some("d3"));
+        assert!(
+            response
+                .result_path
+                .unwrap_or_default()
+                .ends_with("result-1.json")
+        );
+    }
+
+    #[test]
+    fn handle_delegation_finish_validates_ownership_paths_and_size() {
+        let mut app = new_control_app();
+        let response = app.handle_delegation_finish(
+            None,
+            Some("missing"),
+            None,
+            result("success", "done"),
+            None,
+        );
+        assert_eq!(response.code.as_deref(), Some("delegation_not_found"));
+
+        add_group(&mut app);
+        let child = test_session("child-1", "project-1", "/tmp/worktree-child");
+        app.sessions.push(child);
+        store_delegation(
+            &mut app,
+            delegation("d1", "source-1", Some("child-1"), DelegationState::Running),
+        );
+        let response = app.handle_delegation_finish(
+            Some("wrong-source"),
+            Some("child-1"),
+            None,
+            result("success", "done"),
+            None,
+        );
+        assert_eq!(response.code.as_deref(), Some("not_owner"));
+
+        let response = app.handle_delegation_finish(
+            None,
+            Some("child-1"),
+            None,
+            result("success", "done"),
+            Some("/tmp/outside-result.json".to_string()),
+        );
+        assert_eq!(response.code.as_deref(), Some("invalid_result"));
+
+        app.config.orchestration.result_max_bytes = 32;
+        let response = app.handle_delegation_finish(
+            None,
+            Some("child-1"),
+            None,
+            result("success", &"x".repeat(100)),
+            None,
+        );
+        assert_eq!(response.code.as_deref(), Some("result_too_large"));
+        let row = app.delegations.iter().find(|d| d.id == "d1").unwrap();
+        assert_eq!(row.state, DelegationState::Failed);
+        assert_eq!(row.state_reason.as_deref(), Some("result_write_failed"));
+        assert_eq!(app.status.tone(), StatusTone::Error);
+    }
+
+    #[test]
+    fn handle_delegation_finish_stores_results_and_honors_durable_files() {
+        let mut app = new_control_app();
+        add_group(&mut app);
+        let child = test_session("child-1", "project-1", "/tmp/worktree-child");
+        app.sessions.push(child);
+        let mut row = delegation("d1", "source-1", None, DelegationState::Running);
+        row.child_session_id = None;
+        store_delegation(&mut app, row);
+
+        let response = app.handle_delegation_finish(
+            Some("child-1"),
+            None,
+            Some("d1"),
+            result("success", "done inline"),
+            None,
+        );
+        assert!(response.ok, "response: {response:?}");
+        assert_eq!(response.delegation_state.as_deref(), Some("completed"));
+        let row = app.delegations.iter().find(|d| d.id == "d1").unwrap();
+        assert_eq!(row.child_session_id.as_deref(), Some("child-1"));
+        assert_eq!(row.state, DelegationState::Completed);
+        assert!(
+            row.result_path
+                .as_ref()
+                .is_some_and(|p| p.ends_with("result.json"))
+        );
+        assert_eq!(app.status.tone(), StatusTone::Info);
+
+        // Durable file contents win over the compact wire payload.
+        let result_path = app.paths.root.join("delegations/d1/result.json");
+        let stored = result("blocked", "stored summary");
+        fs::write(&result_path, serde_json::to_string(&stored).unwrap()).unwrap();
+        let response = app.handle_delegation_finish(
+            None,
+            Some("child-1"),
+            Some("d1"),
+            result("success", "wire summary"),
+            Some(result_path.to_string_lossy().to_string()),
+        );
+        assert!(response.ok);
+        assert_eq!(response.delegation_state.as_deref(), Some("blocked"));
+        assert_eq!(response.result_summary.as_deref(), Some("stored summary"));
+        assert_eq!(app.status.tone(), StatusTone::Warning);
+
+        // Late results for a cancelled delegation are stored without changing state.
+        app.delegations[0].state = DelegationState::Cancelled;
+        let response = app.handle_delegation_finish(
+            None,
+            Some("child-1"),
+            Some("d1"),
+            result("failed", "late"),
+            None,
+        );
+        assert!(response.ok);
+        assert!(response.message.unwrap_or_default().contains("cancelled"));
+        assert_eq!(response.delegation_state.as_deref(), Some("cancelled"));
+    }
+
+    #[test]
+    fn handle_delegation_finish_reports_write_failures() {
+        let mut app = new_control_app();
+        add_group(&mut app);
+        app.sessions
+            .push(test_session("child-1", "project-1", "/tmp/worktree-child"));
+        store_delegation(
+            &mut app,
+            delegation("d1", "source-1", Some("child-1"), DelegationState::Running),
+        );
+        // Make the delegation directory path a regular file so creating the
+        // result directory fails.
+        let dir = app.paths.root.join("delegations/d1");
+        fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        fs::write(&dir, "not a directory").unwrap();
+        let response = app.handle_delegation_finish(
+            None,
+            Some("child-1"),
+            None,
+            result("success", "done"),
+            None,
+        );
+        assert_eq!(response.code.as_deref(), Some("result_write_failed"));
+        let row = app.delegations.iter().find(|d| d.id == "d1").unwrap();
+        assert_eq!(row.state, DelegationState::Failed);
+        assert_eq!(app.status.tone(), StatusTone::Error);
+    }
+
+    #[test]
+    fn truncate_summary_respects_char_boundaries() {
+        assert_eq!(truncate_summary("hello", 5), "hello");
+        assert_eq!(truncate_summary("hello", 2), "he...");
+        assert_eq!(truncate_summary("a界b", 4), "a界...");
+    }
+
+    #[test]
+    fn handle_delegation_followup_validates_and_delivers_to_running_child() {
+        let mut app = new_control_app();
+        let response = app.handle_delegation_followup(None, None, None, "  ", true, false);
+        assert_eq!(response.code.as_deref(), Some("invalid_text"));
+        let response =
+            app.handle_delegation_followup(None, None, Some("missing"), "hi", true, false);
+        assert_eq!(response.code.as_deref(), Some("delegation_not_found"));
+
+        add_group(&mut app);
+        let child = test_session("child-1", "project-1", "/tmp/worktree-child");
+        app.sessions.push(child);
+        let mut row = delegation("d1", "source-1", Some("child-1"), DelegationState::Running);
+        row.result_summary = Some("old result".to_string());
+        row.result_path = Some(
+            app.paths
+                .root
+                .join("delegations/d1/result.json")
+                .to_string_lossy()
+                .to_string(),
+        );
+        store_delegation(&mut app, row);
+
+        let response =
+            app.handle_delegation_followup(Some("unrelated"), None, Some("d1"), "hi", true, false);
+        assert_eq!(response.code.as_deref(), Some("not_ancestor"));
+
+        // No PTY yet.
+        let response = app.handle_delegation_followup(None, None, Some("d1"), "hi", true, false);
+        assert_eq!(response.code.as_deref(), Some("not_running"));
+
+        let no_child = delegation("d2", "source-1", None, DelegationState::Queued);
+        store_delegation(&mut app, no_child);
+        let response = app.handle_delegation_followup(None, None, Some("d2"), "hi", true, false);
+        assert_eq!(response.code.as_deref(), Some("not_running"));
+
+        // A completed delegation is resumed, its prior result archived, and
+        // the follow-up is delivered to the live PTY.
+        app.delegations
+            .iter_mut()
+            .find(|d| d.id == "d1")
+            .unwrap()
+            .state = DelegationState::Completed;
+        let result_path = app.paths.root.join("delegations/d1/result.json");
+        fs::create_dir_all(result_path.parent().unwrap()).unwrap();
+        fs::write(&result_path, "{}").unwrap();
+        app.providers.insert("child-1".to_string(), spawn_sleeper());
+        let response =
+            app.handle_delegation_followup(None, None, Some("d1"), "line1\nline2\0", true, false);
+        assert!(response.ok, "response: {response:?}");
+        assert_eq!(response.delegation_state.as_deref(), Some("running"));
+        let row = app.delegations.iter().find(|d| d.id == "d1").unwrap();
+        assert_eq!(row.state, DelegationState::Running);
+        assert_eq!(row.iteration, 2);
+        assert!(row.result_summary.is_none());
+        assert!(!result_path.exists());
+        assert!(app.paths.root.join("delegations/d1/result-1.json").exists());
+        let inbox = fs::read_to_string(app.paths.root.join("delegations/d1/inbox.md")).unwrap();
+        assert!(inbox.contains("line1\nline2"));
+
+        let response = app.handle_delegation_followup(None, None, Some("d1"), "ping", false, true);
+        assert!(response.ok);
+        assert!(response.message.unwrap_or_default().contains("message"));
+        assert_eq!(response.delegation_state.as_deref(), Some("running"));
+    }
+
+    #[test]
+    fn handle_delegation_cancel_cancels_targets_and_releases_queue() {
+        let mut app = new_control_app();
+        let response = app.handle_delegation_cancel(None, None, None, false);
+        assert_eq!(response.code.as_deref(), Some("delegation_not_found"));
+
+        add_group(&mut app);
+        let mut child = test_session("child-1", "project-1", "/tmp/worktree-child");
+        child.group_id = Some("group-1".to_string());
+        app.sessions.push(child);
+        let d1 = delegation("d1", "source-1", Some("child-1"), DelegationState::Running);
+        store_delegation(&mut app, d1);
+        let response = app.handle_delegation_cancel(Some("other"), Some("child-1"), None, false);
+        assert_eq!(response.code.as_deref(), Some("not_ancestor"));
+
+        let (tx, rx) = mpsc::channel();
+        app.pending_control_responses
+            .insert("req-1".to_string(), tx);
+        app.delegation_request_ids
+            .insert("req-1".to_string(), "d1".to_string());
+        app.delegation_queue.push_back(QueuedDelegation {
+            request_id: "req-q".to_string(),
+            delegation_id: "d-queued".to_string(),
+            params: base_params(),
+            source_session: None,
+        });
+        app.split_out_in_flight = true;
+        app.create_agent_in_flight = true;
+        let response = app.handle_delegation_cancel(None, None, Some("d1"), false);
+        assert!(response.ok);
+        assert!(response.message.unwrap_or_default().contains("Cancelled 1"));
+        let row = app.delegations.iter().find(|d| d.id == "d1").unwrap();
+        assert_eq!(row.state, DelegationState::Cancelled);
+        assert_eq!(row.state_reason.as_deref(), Some("cancelled by parent"));
+        assert!(row.finished_at.is_some());
+        assert_eq!(
+            app.sessions
+                .iter()
+                .find(|s| s.id == "child-1")
+                .unwrap()
+                .status,
+            SessionStatus::Detached
+        );
+        assert_eq!(rx.try_recv().unwrap().code.as_deref(), Some("cancelled"));
+        assert!(!app.delegation_queue.iter().any(|q| q.delegation_id == "d1"));
+
+        // Inactive delegations are ignored, and subtree cancellation from a
+        // root session includes descendants.
+        let mut app = new_control_app();
+        add_group(&mut app);
+        let mut child = test_session("child-1", "project-1", "/tmp/worktree-child");
+        child.group_id = Some("group-1".to_string());
+        app.sessions.push(child);
+        store_delegation(
+            &mut app,
+            delegation("d1", "source-1", Some("child-1"), DelegationState::Running),
+        );
+        store_delegation(
+            &mut app,
+            delegation("d2", "child-1", None, DelegationState::Queued),
+        );
+        app.create_agent_in_flight = true;
+        let response = app.handle_delegation_cancel(None, Some("source-1"), None, true);
+        assert!(response.ok);
+        assert!(response.message.unwrap_or_default().contains("Cancelled 2"));
+        assert!(
+            app.delegations
+                .iter()
+                .all(|d| d.state == DelegationState::Cancelled)
+        );
+
+        let response = app.handle_delegation_cancel(None, None, Some("d1"), false);
+        assert!(response.ok);
+        assert!(response.message.unwrap_or_default().contains("Cancelled 0"));
+    }
+
+    #[test]
+    fn handle_delegation_retry_rejects_unretryable_and_branch_conflicts() {
+        let mut app = new_control_app();
+        let response = app.handle_delegation_retry("missing");
+        assert_eq!(response.code.as_deref(), Some("delegation_not_found"));
+
+        add_group(&mut app);
+        store_delegation(
+            &mut app,
+            delegation("d1", "source-1", Some("child-1"), DelegationState::Failed),
+        );
+        let response = app.handle_delegation_retry("d1");
+        assert_eq!(response.code.as_deref(), Some("not_retryable"));
+
+        store_delegation(
+            &mut app,
+            delegation("d2", "source-1", None, DelegationState::Completed),
+        );
+        let response = app.handle_delegation_retry("d2");
+        assert_eq!(response.code.as_deref(), Some("not_retryable"));
+
+        let repo = app.paths.root.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?}: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test User"]);
+        git(&["commit", "--allow-empty", "-m", "init"]);
+        let mut failed = delegation("d3", "source-1", None, DelegationState::Failed);
+        failed.repo_path = Some(repo.to_string_lossy().to_string());
+        failed.requested_name = Some("main".to_string());
+        store_delegation(&mut app, failed);
+        let response = app.handle_delegation_retry("d3");
+        assert_eq!(response.code.as_deref(), Some("branch_exists"));
+    }
+
+    #[test]
+    fn handle_delegation_retry_requeues_failed_delegation() {
+        let mut app = new_control_app();
+        add_group(&mut app);
+        let brief_path = app.paths.root.join("delegations/d1/brief.md");
+        fs::create_dir_all(brief_path.parent().unwrap()).unwrap();
+        fs::write(&brief_path, "original brief").unwrap();
+        let mut failed = delegation("d1", "source-1", None, DelegationState::Interrupted);
+        failed.brief_path = brief_path.to_string_lossy().to_string();
+        failed.base_mode = BaseMode::Ref;
+        failed.base_ref = Some("deadbeef".to_string());
+        failed.requested_name = Some("retry-work".to_string());
+        store_delegation(&mut app, failed);
+        app.create_agent_in_flight = true;
+
+        let response = app.handle_delegation_retry("d1");
+        assert!(response.ok, "response: {response:?}");
+        assert_eq!(app.delegations.len(), 2);
+        let retried = app.delegations.iter().find(|d| d.id != "d1").unwrap();
+        assert_eq!(retried.parent_session_id, "source-1");
+        assert_eq!(retried.requested_name.as_deref(), Some("retry-work"));
+        assert_eq!(retried.base_mode, BaseMode::Ref);
+        assert_eq!(retried.state, DelegationState::Queued);
+        let queued = app.delegation_queue.front().expect("queued retry");
+        assert_eq!(queued.params.base.as_deref(), Some("deadbeef"));
+        assert_eq!(queued.params.name.as_deref(), Some("retry-work"));
+    }
+
+    #[test]
+    fn handle_delegation_integrate_validates_state_and_repo_constraints() {
+        let mut app = new_control_app();
+        let (tx, rx) = mpsc::channel();
+        app.config.orchestration.allow_agent_integration = false;
+        app.handle_delegation_integrate(Some("source-1"), "child-1".to_string(), tx);
+        assert_eq!(
+            rx.try_recv().unwrap().code.as_deref(),
+            Some("integration_requires_user")
+        );
+
+        let (tx, rx) = mpsc::channel();
+        app.handle_delegation_integrate(None, "missing".to_string(), tx);
+        assert_eq!(
+            rx.try_recv().unwrap().code.as_deref(),
+            Some("delegation_not_found")
+        );
+
+        add_group(&mut app);
+        let child = test_session("child-1", "project-1", "/tmp/worktree-child");
+        app.sessions.push(child);
+        store_delegation(
+            &mut app,
+            delegation("d1", "source-1", Some("child-1"), DelegationState::Running),
+        );
+        let (tx, rx) = mpsc::channel();
+        app.handle_delegation_integrate(None, "child-1".to_string(), tx);
+        assert_eq!(
+            rx.try_recv().unwrap().code.as_deref(),
+            Some("not_completed")
+        );
+
+        app.delegations[0].state = DelegationState::Completed;
+        app.delegations[0].integrated_at = Some(Utc::now());
+        app.delegations[0].integration_commit = Some("abcdef123456".to_string());
+        let (tx, rx) = mpsc::channel();
+        app.handle_delegation_integrate(None, "child-1".to_string(), tx);
+        let response = rx.try_recv().unwrap();
+        assert!(response.ok);
+        assert!(
+            response
+                .message
+                .unwrap_or_default()
+                .contains("already integrated")
+        );
+
+        app.delegations[0].integrated_at = None;
+        app.sessions.retain(|s| s.id != "child-1");
+        let (tx, rx) = mpsc::channel();
+        app.handle_delegation_integrate(None, "child-1".to_string(), tx);
+        assert_eq!(
+            rx.try_recv().unwrap().code.as_deref(),
+            Some("invalid_session")
+        );
+
+        let child = test_session("child-1", "project-2", "/tmp/worktree-child");
+        app.sessions.push(child);
+        app.sessions[0].project_id = "project-1".to_string();
+        let (tx, rx) = mpsc::channel();
+        app.handle_delegation_integrate(None, "child-1".to_string(), tx);
+        assert_eq!(rx.try_recv().unwrap().code.as_deref(), Some("cross_repo"));
+
+        app.sessions[1].project_id = "project-1".to_string();
+        app.sessions.retain(|s| s.id != "source-1");
+        let (tx, rx) = mpsc::channel();
+        app.handle_delegation_integrate(None, "child-1".to_string(), tx);
+        assert_eq!(
+            rx.try_recv().unwrap().code.as_deref(),
+            Some("invalid_parent")
+        );
+
+        let delayed = test_session("delayed", "project-1", "/tmp/delayed");
+        app.sessions.push(delayed);
+    }
+
+    #[test]
+    fn delegation_integrate_remaining_guards() {
+        let mut app = new_control_app();
+        add_group(&mut app);
+        app.sessions
+            .push(test_session("child-1", "project-1", "/tmp/worktree-child"));
+        store_delegation(
+            &mut app,
+            delegation(
+                "d1",
+                "source-1",
+                Some("child-1"),
+                DelegationState::Completed,
+            ),
+        );
+
+        app.providers
+            .insert("source-1".to_string(), spawn_sleeper());
+        let (tx, rx) = mpsc::channel();
+        app.handle_delegation_integrate(None, "child-1".to_string(), tx);
+        assert_eq!(
+            rx.try_recv().unwrap().code.as_deref(),
+            Some("parent_running")
+        );
+        app.providers.clear();
+
+        app.projects.clear();
+        let (tx, rx) = mpsc::channel();
+        app.handle_delegation_integrate(None, "child-1".to_string(), tx);
+        assert_eq!(
+            rx.try_recv().unwrap().code.as_deref(),
+            Some("invalid_project")
+        );
+    }
+
+    #[test]
+    fn finish_delegation_integration_updates_state_and_reports_errors() {
+        let mut app = new_control_app();
+        add_group(&mut app);
+        store_delegation(
+            &mut app,
+            delegation("d1", "source-1", None, DelegationState::Completed),
+        );
+        let (tx, rx) = mpsc::channel();
+        app.pending_control_responses
+            .insert("req-1".to_string(), tx);
+        app.finish_delegation_integration(
+            "req-1".to_string(),
+            "d1".to_string(),
+            Ok(DelegationIntegrationOutcome {
+                commit: Some("abc123".to_string()),
+                strategy: "merge".to_string(),
+                message: "Merged child".to_string(),
+            }),
+        );
+        assert!(rx.try_recv().unwrap().ok);
+        let row = app.delegations.iter().find(|d| d.id == "d1").unwrap();
+        assert!(row.integrated_at.is_some());
+        assert_eq!(row.integration_commit.as_deref(), Some("abc123"));
+        assert_eq!(app.status.tone(), StatusTone::Info);
+
+        let (tx, rx) = mpsc::channel();
+        app.pending_control_responses
+            .insert("req-2".to_string(), tx);
+        app.finish_delegation_integration(
+            "req-2".to_string(),
+            "d1".to_string(),
+            Err("merge conflict".to_string()),
+        );
+        let response = rx.try_recv().unwrap();
+        assert_eq!(response.code.as_deref(), Some("integrate_failed"));
+        assert_eq!(app.status.tone(), StatusTone::Error);
+    }
+
+    #[test]
+    fn reconcile_delegations_after_restore_marks_states_and_imports_results() {
+        let mut app = new_control_app();
+        add_group(&mut app);
+        let worktree = app.paths.root.join("worktree-child");
+        fs::create_dir_all(&worktree).unwrap();
+        let mut child = test_session("child-1", "project-1", &worktree.to_string_lossy());
+        child.group_id = Some("group-1".to_string());
+        app.sessions.push(child);
+
+        // Active delegation whose child exists and whose worktree exists.
+        store_delegation(
+            &mut app,
+            delegation(
+                "d-live",
+                "source-1",
+                Some("child-1"),
+                DelegationState::Running,
+            ),
+        );
+        // Missing child session -> failed.
+        store_delegation(
+            &mut app,
+            delegation(
+                "d-missing-child",
+                "source-1",
+                Some("ghost"),
+                DelegationState::Running,
+            ),
+        );
+        // Missing worktree -> failed.
+        let mut missing_wt = delegation(
+            "d-missing-wt",
+            "source-1",
+            Some("child-missing-wt"),
+            DelegationState::Running,
+        );
+        missing_wt.child_session_id = Some("child-missing-wt".to_string());
+        app.sessions.push(test_session(
+            "child-missing-wt",
+            "project-1",
+            "/tmp/does-not-exist-worktree",
+        ));
+        store_delegation(&mut app, missing_wt);
+        // No child -> interrupted.
+        store_delegation(
+            &mut app,
+            delegation("d-no-child", "source-1", None, DelegationState::Queued),
+        );
+        // Result file present completes the delegation.
+        let result_dir = app.paths.root.join("delegations/d-result");
+        fs::create_dir_all(&result_dir).unwrap();
+        let stored = result("success", "finished while away");
+        fs::write(
+            result_dir.join("result.json"),
+            serde_json::to_string(&stored).unwrap(),
+        )
+        .unwrap();
+        store_delegation(
+            &mut app,
+            delegation("d-result", "source-1", None, DelegationState::Running),
+        );
+        // Terminal and cancelled rows stay untouched.
+        let mut terminal = delegation("d-done", "source-1", None, DelegationState::Completed);
+        terminal.result_id = Some("already".to_string());
+        store_delegation(&mut app, terminal);
+        let cancelled = delegation("d-cancelled", "source-1", None, DelegationState::Cancelled);
+        store_delegation(&mut app, cancelled);
+
+        app.reconcile_delegations_after_restore();
+
+        let state_of = |id: &str| app.delegations.iter().find(|d| d.id == id).unwrap();
+        assert_eq!(state_of("d-live").state, DelegationState::Interrupted);
+        assert!(
+            state_of("d-live")
+                .state_reason
+                .as_deref()
+                .unwrap_or_default()
+                .contains("restarted")
+        );
+        assert_eq!(state_of("d-missing-child").state, DelegationState::Failed);
+        assert_eq!(state_of("d-missing-wt").state, DelegationState::Failed);
+        assert_eq!(state_of("d-no-child").state, DelegationState::Interrupted);
+        let imported = state_of("d-result");
+        assert_eq!(imported.state, DelegationState::Completed);
+        assert_eq!(
+            imported.result_summary.as_deref(),
+            Some("finished while away")
+        );
+        assert_eq!(
+            imported.result_path.as_ref().unwrap(),
+            &result_dir.join("result.json").to_string_lossy().to_string()
+        );
+        assert_eq!(state_of("d-done").state, DelegationState::Completed);
+        assert_eq!(state_of("d-cancelled").state, DelegationState::Cancelled);
+    }
+
+    #[test]
+    fn control_status_imports_pending_delegation_result_files() {
+        let mut app = new_control_app();
+        add_group(&mut app);
+        for id in ["d-ok", "d-bad-json", "d-cancelled"] {
+            store_delegation(
+                &mut app,
+                delegation(id, "source-1", None, DelegationState::Running),
+            );
+        }
+        app.delegations[2].state = DelegationState::Cancelled;
+        let ok_dir = app.paths.root.join("delegations/d-ok");
+        fs::create_dir_all(&ok_dir).unwrap();
+        let stored = result("blocked", &"long summary ".repeat(20));
+        fs::write(
+            ok_dir.join("result.json"),
+            serde_json::to_string(&stored).unwrap(),
+        )
+        .unwrap();
+        let bad_dir = app.paths.root.join("delegations/d-bad-json");
+        fs::create_dir_all(&bad_dir).unwrap();
+        fs::write(bad_dir.join("result.json"), "not json").unwrap();
+
+        let response = send_control(
+            &mut app,
+            ControlCommand::DelegationStatus {
+                source_session_id: Some("source-1".to_string()),
+                session_id: None,
+                delegation_id: Some("d-ok".to_string()),
+            },
+        );
+        assert!(response.ok);
+        let ok = app.delegations.iter().find(|d| d.id == "d-ok").unwrap();
+        assert_eq!(ok.state, DelegationState::Blocked);
+        assert!(ok.result_summary.as_ref().unwrap().len() <= 8192 + 3);
+        let bad = app
+            .delegations
+            .iter()
+            .find(|d| d.id == "d-bad-json")
+            .unwrap();
+        assert_eq!(bad.state, DelegationState::Running);
+        let cancelled = app
+            .delegations
+            .iter()
+            .find(|d| d.id == "d-cancelled")
+            .unwrap();
+        assert_eq!(cancelled.state, DelegationState::Cancelled);
+        assert!(cancelled.result_id.is_none());
+    }
+
+    #[test]
+    fn selected_delegation_commands_handle_missing_selection_and_related_navigation() {
+        let mut app = new_control_app();
+        app.cancel_selected_delegation().unwrap();
+        assert_eq!(app.status.tone(), StatusTone::Warning);
+        app.integrate_selected_delegation().unwrap();
+        assert_eq!(app.status.tone(), StatusTone::Warning);
+        app.select_next_related_agent().unwrap();
+        assert!(app.status.message().contains("Select an agent"));
+
+        add_group(&mut app);
+        let mut second = test_session("second-1", "project-1", "/tmp/worktree-second");
+        second.group_id = Some("group-1".to_string());
+        app.sessions[0].group_id = Some("group-1".to_string());
+        app.sessions.push(second);
+        app.rebuild_left_items();
+        app.select_left_target(&LeftSelectionTarget::Session("source-1".to_string()));
+        app.select_next_related_agent().unwrap();
+        assert_eq!(
+            app.selected_session().map(|s| s.id.as_str()),
+            Some("second-1")
+        );
+        assert_eq!(app.status.tone(), StatusTone::Info);
+        // Wrap back to the first member.
+        app.select_next_related_agent().unwrap();
+        assert_eq!(
+            app.selected_session().map(|s| s.id.as_str()),
+            Some("source-1")
+        );
+
+        let mut solo = new_control_app();
+        solo.sessions[0].group_id = Some("group-solo".to_string());
+        solo.groups.push(AgentGroup {
+            id: "group-solo".to_string(),
+            label: "Solo".to_string(),
+            origin_session_id: Some("source-1".to_string()),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        });
+        solo.rebuild_left_items();
+        solo.select_left_target(&LeftSelectionTarget::Session("source-1".to_string()));
+        solo.select_next_related_agent().unwrap();
+        assert!(solo.status.message().contains("no other related agents"));
+
+        let mut ungrouped = new_control_app();
+        ungrouped.rebuild_left_items();
+        ungrouped.select_left_target(&LeftSelectionTarget::Session("source-1".to_string()));
+        ungrouped.select_next_related_agent().unwrap();
+        assert!(
+            ungrouped
+                .status
+                .message()
+                .contains("not part of a related-work group")
+        );
+    }
+
+    #[test]
+    fn cancel_selected_delegation_updates_status_from_response() {
+        let mut app = new_control_app();
+        add_group(&mut app);
+        let child = test_session("child-1", "project-1", "/tmp/worktree-child");
+        app.sessions.push(child);
+        store_delegation(
+            &mut app,
+            delegation("d1", "source-1", Some("child-1"), DelegationState::Running),
+        );
+        app.rebuild_left_items();
+        app.select_left_target(&LeftSelectionTarget::Session("child-1".to_string()));
+        app.cancel_selected_delegation().unwrap();
+        assert_eq!(app.status.tone(), StatusTone::Info);
+        assert_eq!(app.delegations[0].state, DelegationState::Cancelled);
+    }
+
+    #[test]
+    fn integrate_selected_delegation_sets_error_for_incomplete_child() {
+        let mut app = new_control_app();
+        add_group(&mut app);
+        let child = test_session("child-1", "project-1", "/tmp/worktree-child");
+        app.sessions.push(child);
+        store_delegation(
+            &mut app,
+            delegation("d1", "source-1", Some("child-1"), DelegationState::Running),
+        );
+        app.rebuild_left_items();
+        app.select_left_target(&LeftSelectionTarget::Session("child-1".to_string()));
+        app.integrate_selected_delegation().unwrap();
+        assert_eq!(app.status.tone(), StatusTone::Error);
+    }
+
+    #[test]
+    fn related_group_label_and_session_membership_helpers() {
+        let mut app = new_control_app();
+        let mut group = add_group(&mut app);
+        assert_eq!(app.related_group_label(&group), "branch-source-1");
+        group.origin_session_id = None;
+        assert_eq!(app.related_group_label(&group), "Mission");
+        group.origin_session_id = Some("source-1".to_string());
+        assert!(!app.session_is_related_origin(&app.sessions[0]));
+        app.sessions[0].group_id = Some(group.id.clone());
+        store_delegation(
+            &mut app,
+            delegation("d1", "source-1", None, DelegationState::Queued),
+        );
+        assert!(app.session_is_related_origin(&app.sessions[0]));
+        let mut member = test_session("member", "project-1", "/tmp/member");
+        member.parent_session_id = Some("source-1".to_string());
+        member.group_id = Some(group.id.clone());
+        assert!(app.session_is_related_member(&member));
+        assert!(app.group_for_session(&member).is_some());
+    }
+
+    #[test]
+    fn control_env_helpers_include_session_and_delegation_context() {
+        let app = new_control_app();
+        let mut session = app.sessions[0].clone();
+        session.title = Some("My agent".to_string());
+        session.launch_mode = Some("build".to_string());
+        session.project_path = Some("/tmp/project".to_string());
+        let env = agent_control_env(&app.paths, &session);
+        let map = env.into_iter().collect::<HashMap<_, _>>();
+        assert_eq!(
+            map.get("YVO_SESSION_ID").map(String::as_str),
+            Some("source-1")
+        );
+        assert_eq!(
+            map.get("YVO_AGENT_TITLE").map(String::as_str),
+            Some("My agent")
+        );
+        assert_eq!(
+            map.get("YVO_LAUNCH_MODE").map(String::as_str),
+            Some("build")
+        );
+        assert_eq!(
+            map.get("YVO_HOME").map(String::as_str),
+            Some(app.paths.root.to_string_lossy().as_ref())
+        );
+        assert!(map.contains_key("YVO_BIN"));
+        assert!(orchestrator_contract_prompt().contains("orchestrator"));
+        assert!(starting_orchestrator_contract_instructions().contains("Starting Point"));
+        let dir = tempfile::tempdir().unwrap();
+        write_starting_orchestrator_instructions(dir.path()).unwrap();
+        assert!(dir.path().join("AGENTS.md").exists());
+    }
 }

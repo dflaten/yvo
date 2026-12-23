@@ -757,4 +757,83 @@ name = "local"
         assert!(new_root.join("yvo.lock").exists());
         assert!(summary.config_updated);
     }
+    #[test]
+    fn validate_legacy_config_accepts_missing_or_valid_toml_and_rejects_broken() {
+        let root = temp_root("validate");
+        validate_legacy_config(&root).expect("missing config is allowed");
+
+        fs::write(root.join("config.toml"), "[ui]\ntheme = \"dux_dark\"\n").unwrap();
+        validate_legacy_config(&root).expect("valid config is accepted");
+
+        fs::write(root.join("config.toml"), "[ui\nbroken").unwrap();
+        let err = validate_legacy_config(&root).expect_err("broken config must fail");
+        assert!(err.to_string().contains("not valid TOML"));
+    }
+
+    #[test]
+    fn dir_is_empty_checks_directory_contents() {
+        let root = temp_root("empty");
+        assert!(dir_is_empty(&root).expect("empty dir"));
+        let file = root.join("file.txt");
+        fs::write(&file, "content").unwrap();
+        assert!(!dir_is_empty(&root).expect("non-empty dir"));
+        assert!(dir_is_empty(&root.join("missing")).is_err());
+    }
+
+    #[test]
+    fn rename_if_exists_renames_once_and_rejects_existing_destination() {
+        let root = temp_root("rename");
+        rename_if_exists(&root.join("missing"), &root.join("dest")).expect("missing is no-op");
+
+        let from = root.join("from");
+        let to = root.join("to");
+        fs::write(&from, "content").unwrap();
+        rename_if_exists(&from, &to).expect("rename");
+        assert!(!from.exists());
+        assert_eq!(fs::read_to_string(&to).unwrap(), "content");
+
+        think_existing_destination(&root, &from, &to);
+    }
+
+    fn think_existing_destination(root: &Path, from: &Path, to: &Path) {
+        fs::write(from, "new").unwrap();
+        let err = rename_if_exists(from, to).expect_err("existing destination must fail");
+        assert!(err.to_string().contains("destination already exists"));
+        assert_eq!(fs::read_to_string(from).unwrap(), "new");
+        let _ = root;
+    }
+
+    #[test]
+    fn path_string_trims_trailing_slashes_except_root() {
+        assert_eq!(path_string(Path::new("")), "");
+        assert_eq!(path_string(Path::new("/")), "/");
+        assert_eq!(path_string(Path::new("/tmp/yvo")), "/tmp/yvo");
+        assert_eq!(path_string(Path::new("/tmp/yvo/")), "/tmp/yvo");
+        assert_eq!(path_string(Path::new("/tmp/yvo///")), "/tmp/yvo");
+    }
+
+    #[test]
+    fn rewrite_config_returns_false_when_nothing_changes_and_errors_on_invalid_toml() {
+        let root = temp_root("config-unchanged");
+        let path = root.join("config.toml");
+        let old_root = Path::new("/home/me/.config/dux");
+        let new_root = Path::new("/home/me/.config/yvo");
+        fs::write(&path, "[ui]\ntheme = \"nord\"\n").unwrap();
+        assert!(!rewrite_config(&path, old_root, new_root).expect("unchanged config"));
+
+        fs::write(&path, "[[[broken").unwrap();
+        let err = rewrite_config(&path, old_root, new_root).expect_err("invalid toml must fail");
+        assert!(err.to_string().contains("failed to parse"));
+    }
+
+    #[test]
+    fn current_dir_is_inside_handles_arbitrary_roots() {
+        let root = temp_root("cwd");
+        let cwd = std::env::current_dir().unwrap();
+        assert!(!current_dir_is_inside(&root));
+        assert!(current_dir_is_inside(&cwd));
+        let nonexistent = root.join("does-not-exist-yet");
+        assert!(!current_dir_is_inside(&nonexistent));
+        assert!(dir_is_empty(&root).is_ok());
+    }
 }

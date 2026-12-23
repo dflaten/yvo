@@ -10602,4 +10602,580 @@ mod tests {
             "the trailing border must be emitted after replacing a wide glyph"
         );
     }
+    fn render_rows_for_app(app: &mut App, width: u16, height: u16) -> String {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let buffer = terminal.backend().buffer();
+        buffer
+            .content
+            .chunks(width as usize)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn overlay_test_app() -> App {
+        let project = crate::app::test_support::test_project("project-1", "demo", "/tmp/demo");
+        let session = crate::app::test_support::test_session("session-1", "project-1", "/tmp/demo");
+        let mut app = crate::app::test_support::new_test_app(
+            crate::app::test_support::test_bindings(),
+            vec![project],
+            vec![session],
+        );
+        app.rebuild_left_items();
+        app
+    }
+
+    #[test]
+    fn render_help_overlay_shows_sections_and_tracks_scroll_metrics() {
+        let mut app = overlay_test_app();
+        app.help_scroll = Some(0);
+        let rendered = render_rows_for_app(&mut app, 120, 40);
+        assert!(rendered.contains("Help"), "{rendered}");
+        assert!(rendered.contains("About yvo"));
+        assert!(rendered.contains("Keybindings"));
+        assert!(app.last_help_lines > 0);
+        assert!(app.last_help_height > 0);
+
+        app.help_scroll = Some(9999);
+        let _ = render_rows_for_app(&mut app, 120, 40);
+        app.help_scroll = Some(0);
+        let _ = render_rows_for_app(&mut app, 20, 6);
+    }
+
+    #[test]
+    fn render_edit_macros_covers_list_edit_stages_and_delete_confirmation() {
+        let mut app = overlay_test_app();
+        let entry = MacroEditorEntry {
+            name: "ship".to_string(),
+            description: "Commit and push".to_string(),
+            text: "git commit".to_string(),
+            surface: MacroSurface::Agent,
+            submit: true,
+            focus_on_launch: Some(true),
+            ask_name: false,
+        };
+
+        app.prompt = PromptState::EditMacros {
+            entries: Vec::new(),
+            selected: 0,
+            editing: None,
+            pending_delete: None,
+        };
+        let rendered = render_rows_for_app(&mut app, 120, 40);
+        assert!(rendered.contains("Text Macros"), "{rendered}");
+        assert!(rendered.contains("No macros defined"));
+
+        app.prompt = PromptState::EditMacros {
+            entries: vec![entry],
+            selected: 0,
+            editing: None,
+            pending_delete: None,
+        };
+        let rendered = render_rows_for_app(&mut app, 120, 40);
+        assert!(rendered.contains("Text Macros"));
+        assert!(rendered.contains("ship"));
+        assert!(rendered.contains("Commit and push"));
+
+        let edit_state = |stage: MacroEditStage| MacroEditState {
+            id: None,
+            name_input: TextInput::with_text("ship".to_string()),
+            description_input: TextInput::with_text("Commit and push".to_string()),
+            text_input: TextInput::with_text("git commit".to_string()).with_multiline(4),
+            surface: MacroSurface::Starting,
+            submit: true,
+            focus_on_launch: Some(true),
+            ask_name: true,
+            stage,
+        };
+        app.prompt = PromptState::EditMacros {
+            entries: Vec::new(),
+            selected: 0,
+            editing: Some(edit_state(MacroEditStage::Name)),
+            pending_delete: None,
+        };
+        let rendered = render_rows_for_app(&mut app, 120, 40);
+        assert!(rendered.contains("New Macro"));
+        assert!(rendered.contains("Name (identifies this macro):"));
+        assert!(rendered.contains("Focus on launch:"));
+        assert!(rendered.contains("Ask for agent name:"));
+
+        app.prompt = PromptState::EditMacros {
+            entries: Vec::new(),
+            selected: 0,
+            editing: Some(edit_state(MacroEditStage::Description)),
+            pending_delete: None,
+        };
+        let rendered = render_rows_for_app(&mut app, 120, 40);
+        assert!(rendered.contains("Description (optional"));
+        assert!(rendered.contains("Target:"));
+
+        app.prompt = PromptState::EditMacros {
+            entries: Vec::new(),
+            selected: 0,
+            editing: Some(MacroEditState {
+                surface: MacroSurface::Agent,
+                stage: MacroEditStage::Text,
+                ..edit_state(MacroEditStage::Text)
+            }),
+            pending_delete: None,
+        };
+        let rendered = render_rows_for_app(&mut app, 120, 40);
+        assert!(rendered.contains("Text for the agent macro:"));
+        assert!(rendered.contains("Enter after sending:"));
+
+        app.prompt = PromptState::EditMacros {
+            entries: Vec::new(),
+            selected: 0,
+            editing: None,
+            pending_delete: Some(PendingMacroDelete {
+                name: "ship".to_string(),
+                confirm_selected: false,
+            }),
+        };
+        let _ = render_rows_for_app(&mut app, 120, 40);
+        app.prompt = PromptState::EditMacros {
+            entries: Vec::new(),
+            selected: 0,
+            editing: None,
+            pending_delete: Some(PendingMacroDelete {
+                name: "ship".to_string(),
+                confirm_selected: true,
+            }),
+        };
+        let rendered = render_rows_for_app(&mut app, 120, 40);
+        assert!(rendered.contains("Delete Macro"));
+        assert!(rendered.contains("Are you sure you want to delete"));
+        assert!(rendered.contains("Cancel"));
+        assert!(rendered.contains("Delete"));
+        assert!(matches!(
+            app.overlay_layout.active,
+            OverlayMouseLayout::ConfirmDeleteMacro { .. }
+        ));
+    }
+
+    #[test]
+    fn render_resource_monitor_draws_rows_children_and_expansion_state() {
+        let mut app = overlay_test_app();
+        let rows = vec![
+            ResourceStats {
+                label: "TOTAL".to_string(),
+                pid: Some(100),
+                cpu_percent: 3.5,
+                rss_bytes: 4096,
+                process_count: 2,
+                children: Vec::new(),
+            },
+            ResourceStats {
+                label: "agent".to_string(),
+                pid: Some(101),
+                cpu_percent: 1.5,
+                rss_bytes: 2048,
+                process_count: 1,
+                children: vec![ProcessInfo {
+                    name: "worker-child".to_string(),
+                    pid: 102,
+                    cpu_percent: 0.5,
+                    rss_bytes: 1024,
+                }],
+            },
+        ];
+        let mut expanded = HashSet::new();
+        expanded.insert(101);
+        app.prompt = PromptState::ResourceMonitor {
+            rows: rows.clone(),
+            scroll_offset: 0,
+            selected_row: 1,
+            expanded: expanded.clone(),
+            last_refresh: Instant::now(),
+            first_sample: true,
+        };
+        let rendered = render_rows_for_app(&mut app, 120, 35);
+        assert!(rendered.contains("Resource Monitor"), "{rendered}");
+        assert!(rendered.contains("TOTAL"));
+        assert!(rendered.contains("agent"));
+        assert!(rendered.contains("worker-child"));
+        assert!(rendered.contains("▼"));
+        assert!(rendered.contains("~3.5%"));
+        assert!(matches!(
+            app.overlay_layout.active,
+            OverlayMouseLayout::ResourceMonitor { .. }
+        ));
+
+        app.prompt = PromptState::ResourceMonitor {
+            rows,
+            scroll_offset: 0,
+            selected_row: 1,
+            expanded: HashSet::new(),
+            last_refresh: Instant::now(),
+            first_sample: false,
+        };
+        let rendered = render_rows_for_app(&mut app, 120, 35);
+        assert!(rendered.contains("▶"));
+        assert!(!rendered.contains("worker-child"));
+        assert!(rendered.contains("3.5%"));
+    }
+
+    #[test]
+    fn render_fullscreen_startup_log_search_bar_and_selection() {
+        let mut app = overlay_test_app();
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        app.startup_log_viewer = Some(StartupLogViewer {
+            scope_label: "project demo".to_string(),
+            path: Some(PathBuf::from("/tmp/demo.log")),
+            display_name: "demo.log".to_string(),
+            content: "first line\nsecond matching line\nthird line\n".to_string(),
+            scroll_offset: 1,
+            search: TextInput::with_text("matching".to_string()),
+            searching: true,
+        });
+        app.terminal_selection = Some(TerminalSelection {
+            anchor: TermGridPos { row: 0, col: 0 },
+            end: TermGridPos { row: 0, col: 4 },
+            dragging: false,
+        });
+        let rendered = render_rows_for_app(&mut app, 120, 35);
+        assert!(rendered.contains("Startup command log"), "{rendered}");
+        assert!(rendered.contains("Search log"));
+        assert!(rendered.contains("matching"));
+
+        app.startup_log_viewer.as_mut().unwrap().searching = false;
+        app.terminal_selection = None;
+        let rendered = render_rows_for_app(&mut app, 120, 35);
+        assert!(rendered.contains("Startup command log"));
+        assert!(rendered.contains("search"));
+        assert!(rendered.contains("Open file"));
+    }
+
+    #[test]
+    fn render_terminal_placeholder_covers_terminal_statuses() {
+        let mut app = overlay_test_app();
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let render = |app: &mut App, status: CompanionTerminalStatus, command: Option<&str>| {
+            let mut terminal = Terminal::new(TestBackend::new(80, 20)).expect("terminal");
+            terminal
+                .draw(|frame| {
+                    app.render_terminal_placeholder(
+                        frame,
+                        Rect::new(0, 0, 80, 20),
+                        status,
+                        command,
+                    );
+                })
+                .expect("render placeholder");
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .chunks(80)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let rendered = render(&mut app, CompanionTerminalStatus::NotLaunched, Some("bash"));
+        assert!(rendered.contains("Companion terminal not launched"));
+        assert!(rendered.contains("Launch bash explicitly"));
+
+        let rendered = render(&mut app, CompanionTerminalStatus::Running, None);
+        assert!(rendered.contains("Companion terminal"));
+        assert!(rendered.contains("PTY is alive"));
+
+        let rendered = render(&mut app, CompanionTerminalStatus::Exited, None);
+        assert!(rendered.contains("Companion terminal exited"));
+        assert!(rendered.contains("Relaunch it explicitly"));
+    }
+
+    #[test]
+    fn render_commit_input_covers_empty_focused_text_and_overlay_states() {
+        let mut app = overlay_test_app();
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let render_commit = |app: &mut App, focused: bool| {
+            app.input_target = if focused {
+                InputTarget::CommitMessage
+            } else {
+                InputTarget::None
+            };
+            let mut terminal = Terminal::new(TestBackend::new(60, 14)).expect("terminal");
+            terminal
+                .draw(|frame| {
+                    app.render_commit_input_inner(frame, Rect::new(0, 0, 60, 14), focused);
+                })
+                .expect("render commit input");
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .chunks(60)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        app.commit_input = TextInput::new()
+            .with_multiline(4)
+            .with_placeholder("Type your commit message");
+        let rendered = render_commit(&mut app, true);
+        assert!(rendered.contains("Commit Message"));
+        assert!(rendered.contains("Type your commit message"));
+        assert!(rendered.contains("Exit"));
+
+        app.commit_input = TextInput::new();
+        let rendered = render_commit(&mut app, false);
+        assert!(rendered.contains("Commit Message"));
+        assert!(rendered.contains("Edit"));
+        assert!(rendered.contains("Commit"));
+
+        app.commit_input = TextInput::with_text("feat: add commit input".to_string())
+            .with_multiline(4)
+            .with_placeholder("Type your commit message");
+        let rendered = render_commit(&mut app, true);
+        assert!(rendered.contains("feat: add commit input"));
+
+        app.commit_input
+            .set_overlay("Generating commit message\u{2026}");
+        let rendered = render_commit(&mut app, true);
+        assert!(rendered.contains("Generating commit message"));
+    }
+
+    #[test]
+    fn render_prompt_covers_simple_modal_variants() {
+        let mut app = overlay_test_app();
+        let default_theme = crate::theme::ThemeListing {
+            id: "yvo_dark".to_string(),
+            display_name: "yvo_dark".to_string(),
+            source: crate::theme::ThemeSource::Bundled,
+        };
+        let project = crate::app::test_support::test_project("project-1", "demo", "/tmp/demo");
+        let key = crate::model::PrKey::new("github.com", "owner/repo", 7);
+        let variants: Vec<(PromptState, &str)> = vec![
+            (
+                PromptState::ChangeTheme(ChangeThemePrompt {
+                    options: vec![default_theme],
+                    selected: 0,
+                    current: "yvo_dark".to_string(),
+                }),
+                "Change Theme",
+            ),
+            (
+                PromptState::ConfigureStartupCommand {
+                    project_id: "project-1".to_string(),
+                    project_name: "demo".to_string(),
+                    input: TextInput::with_text("echo hi".to_string()),
+                },
+                "Configure Startup Command",
+            ),
+            (
+                PromptState::ConfigureProjectEnv {
+                    project_id: "project-1".to_string(),
+                    project_name: "demo".to_string(),
+                    input: TextInput::with_text("A=1".to_string()),
+                },
+                "Configure Project Environment",
+            ),
+            (
+                PromptState::ConfigureGlobalEnv {
+                    project_name: "All projects".to_string(),
+                    input: TextInput::with_text("A=1".to_string()),
+                },
+                "Configure Global Environment",
+            ),
+            (
+                PromptState::ConfirmQuit {
+                    agent_count: 2,
+                    terminal_count: 1,
+                    confirm_selected: false,
+                },
+                "Quit yvo",
+            ),
+            (
+                PromptState::ConfirmQuit {
+                    agent_count: 0,
+                    terminal_count: 0,
+                    confirm_selected: true,
+                },
+                "Quit yvo",
+            ),
+            (
+                PromptState::ConfirmDeleteTerminal {
+                    terminal_id: "term-1".to_string(),
+                    terminal_label: "shell".to_string(),
+                    confirm_selected: false,
+                },
+                "Delete Terminal",
+            ),
+            (
+                PromptState::ConfirmDeleteTerminal {
+                    terminal_id: "term-1".to_string(),
+                    terminal_label: "shell".to_string(),
+                    confirm_selected: true,
+                },
+                "Delete Terminal",
+            ),
+            (
+                PromptState::ConfirmDiscardFile {
+                    file_path: "src/main.rs".to_string(),
+                    is_untracked: false,
+                    confirm_selected: false,
+                },
+                "Discard Changes",
+            ),
+            (
+                PromptState::ConfirmDiscardFile {
+                    file_path: "new.txt".to_string(),
+                    is_untracked: true,
+                    confirm_selected: true,
+                },
+                "Discard Changes",
+            ),
+            (
+                PromptState::DebugInput {
+                    lines: vec![Line::raw("Input Debugger"), Line::raw("debug line two")],
+                    scroll_offset: 0,
+                },
+                "Input Debugger",
+            ),
+            (
+                PromptState::RenameSession {
+                    session_id: "session-1".to_string(),
+                    input: TextInput::with_text("renamed".to_string()),
+                    rename_branch: true,
+                },
+                "Rename Agent",
+            ),
+            (
+                PromptState::RenameSession {
+                    session_id: "session-1".to_string(),
+                    input: TextInput::with_text("renamed".to_string()),
+                    rename_branch: false,
+                },
+                "Rename Agent",
+            ),
+            (
+                PromptState::PromoteStartingPoint {
+                    session_id: "starting-1".to_string(),
+                    session_label: "Starting".to_string(),
+                    input: TextInput::with_text("/tmp/new-project".to_string()),
+                },
+                "Promote Starting Point to Project",
+            ),
+            (
+                PromptState::PickStartingProject {
+                    session_id: "starting-1".to_string(),
+                    session_label: "Starting".to_string(),
+                    projects: vec![project.clone()],
+                    selected: 0,
+                    filter: TextInput::new(),
+                },
+                "Attach Starting Point to Project",
+            ),
+            (
+                PromptState::PullRequestInput {
+                    project: project.clone(),
+                    input: TextInput::with_text("42".to_string()),
+                    purpose: PullRequestPromptPurpose::NewAgent,
+                },
+                "PR",
+            ),
+            (
+                PromptState::PullRequestInput {
+                    project,
+                    input: TextInput::with_text("43".to_string()),
+                    purpose: PullRequestPromptPurpose::LinkStackParent { child: key },
+                },
+                "PR",
+            ),
+            (PromptState::WorktreeCleanupStart, "Cleanup Workspaces"),
+            (
+                PromptState::WorktreeCleanupSummary {
+                    removed: Vec::new(),
+                    failed: Vec::new(),
+                    scroll_offset: 0,
+                },
+                "Cleanup Complete",
+            ),
+            (
+                PromptState::ConfigReloadFailed {
+                    error: "unknown action".to_string(),
+                    recover_old_config: true,
+                    focus: ConfigReloadFailedFocus::Checkbox,
+                },
+                "Reload Config Failed",
+            ),
+            (
+                PromptState::ConfigReloadFailed {
+                    error: "unknown\naction".to_string(),
+                    recover_old_config: false,
+                    focus: ConfigReloadFailedFocus::Apply,
+                },
+                "Reload Config Failed",
+            ),
+            (
+                PromptState::ConfirmDeleteAgent {
+                    session_id: "session-1".to_string(),
+                    branch_name: "branch".to_string(),
+                    focus: DeleteAgentFocus::Cancel,
+                },
+                "Delete Agent",
+            ),
+            (
+                PromptState::ConfirmDeleteAgent {
+                    session_id: "session-1".to_string(),
+                    branch_name: "branch".to_string(),
+                    focus: DeleteAgentFocus::Delete,
+                },
+                "Delete Agent",
+            ),
+            (
+                PromptState::ConfirmUseExistingBranch {
+                    request: CreateAgentRequest::Starting {
+                        project: crate::app::test_support::test_project(
+                            "project-1",
+                            "demo",
+                            "/tmp/demo",
+                        ),
+                        custom_name: None,
+                        focus_on_ready: false,
+                    },
+                    branch_name: "existing".to_string(),
+                    location: crate::git::BranchLocation::Local,
+                    role: crate::model::AgentRole::Worker,
+                    confirm_selected: false,
+                },
+                "Branch Already Exists",
+            ),
+            (
+                PromptState::ConfirmUseExistingBranch {
+                    request: CreateAgentRequest::Starting {
+                        project: crate::app::test_support::test_project(
+                            "project-1",
+                            "demo",
+                            "/tmp/demo",
+                        ),
+                        custom_name: None,
+                        focus_on_ready: false,
+                    },
+                    branch_name: "existing".to_string(),
+                    location: crate::git::BranchLocation::Remote,
+                    role: crate::model::AgentRole::Worker,
+                    confirm_selected: true,
+                },
+                "Branch Already Exists",
+            ),
+        ];
+
+        for (state, expected) in variants {
+            app.prompt = state;
+            let rendered = render_rows_for_app(&mut app, 120, 40);
+            assert!(
+                rendered.contains(expected),
+                "expected {expected:?} in rendered overlay:\n{rendered}"
+            );
+        }
+    }
 }

@@ -1149,7 +1149,7 @@ fn run_agent_related(args: &[String], paths: &YvoPaths) -> Result<()> {
     send_and_print_request(paths, request, json)
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct DelegationTargetArgs {
     source_session_id: Option<String>,
     session_id: Option<String>,
@@ -2186,6 +2186,7 @@ mod tests {
 
     use super::*;
     use crate::config::{self, Config};
+    use crate::ipc::ControlResponse;
     use crate::keybindings::RuntimeBindings;
     use crate::model::{AgentSession, ProviderKind, SessionStatus};
 
@@ -2263,9 +2264,8 @@ mod tests {
 
     #[test]
     fn diff_summary_reports_no_differences_for_defaults() {
-        // Just verify it runs without error on defaults.
-        let defaults = Config::default();
-        run_diff_summary(&defaults).expect("diff summary");
+        assert!(diff_summary_changes(&Config::default()).is_empty());
+        run_diff_summary(&Config::default()).expect("diff summary prints");
     }
 
     #[test]
@@ -2329,21 +2329,6 @@ mod tests {
         let mut changes = Vec::new();
         diff_str(&mut changes, "test.key", "same", "same");
         assert!(changes.is_empty());
-    }
-
-    #[test]
-    fn config_path_subcommand() {
-        // Just verify it doesn't error.
-        let paths = YvoPaths {
-            root: PathBuf::from("/tmp/test"),
-            config_path: PathBuf::from("/tmp/test/config.toml"),
-            sessions_db_path: PathBuf::from("/tmp/test/sessions.sqlite3"),
-            worktrees_root: PathBuf::from("/tmp/test/worktrees"),
-            control_socket_path: PathBuf::from("/tmp/test/yvo.sock"),
-            lock_path: PathBuf::from("/tmp/test/yvo.lock"),
-        };
-        let result = run(&["path".to_string()], &paths);
-        assert!(result.is_ok());
     }
 
     #[test]
@@ -2451,5 +2436,134 @@ mod tests {
                 .expect("session");
             worktree
         }
+    }
+    #[test]
+    fn delegation_target_argument_parser_accepts_all_flags_and_rejects_bad_input() {
+        let parsed = parse_delegation_target_args(&[
+            "--source".to_string(),
+            "source-1".to_string(),
+            "--session".to_string(),
+            "session-1".to_string(),
+            "--delegation".to_string(),
+            "delegation-1".to_string(),
+            "--json".to_string(),
+        ])
+        .expect("parse args");
+        assert_eq!(parsed.source_session_id.as_deref(), Some("source-1"));
+        assert_eq!(parsed.session_id.as_deref(), Some("session-1"));
+        assert_eq!(parsed.delegation_id.as_deref(), Some("delegation-1"));
+        assert!(parsed.json);
+
+        let err = parse_delegation_target_args(&["--bogus".to_string()]).unwrap_err();
+        assert!(err.to_string().contains("unknown flag"));
+        let err = parse_delegation_target_args(&["--session".to_string()]).unwrap_err();
+        assert!(err.to_string().contains("requires a value"));
+        let err = parse_delegation_target_args(&["stray".to_string()]).unwrap_err();
+        assert!(err.to_string().contains("unexpected argument"));
+    }
+
+    #[test]
+    fn wait_exit_code_and_terminal_state_match_delegation_lifecycle() {
+        for state in [
+            "completed",
+            "failed",
+            "blocked",
+            "cancelled",
+            "exited",
+            "interrupted",
+        ] {
+            assert!(is_wait_terminal_state(state), "{state} should be terminal");
+        }
+        for state in [
+            "queued",
+            "preparing",
+            "starting",
+            "resuming",
+            "running",
+            "other",
+        ] {
+            assert!(!is_wait_terminal_state(state), "{state} should be active");
+        }
+        let response = |states: &[&str]| {
+            let mut response = ControlResponse::success();
+            response.delegations = states
+                .iter()
+                .map(|state| crate::ipc::DelegationInfo {
+                    state: (*state).to_string(),
+                    ..Default::default()
+                })
+                .collect();
+            response
+        };
+
+        assert_eq!(wait_exit_code(&response(&["completed"]), WaitMode::All), 0);
+        assert_eq!(wait_exit_code(&response(&["failed"]), WaitMode::All), 1);
+        assert_eq!(wait_exit_code(&response(&["cancelled"]), WaitMode::Any), 1);
+        assert_eq!(wait_exit_code(&response(&["blocked"]), WaitMode::All), 4);
+        assert_eq!(
+            wait_exit_code(&response(&["completed"]), WaitMode::UntilStarted),
+            0
+        );
+        assert_eq!(
+            wait_exit_code(&response(&["running"]), WaitMode::UntilStarted),
+            0
+        );
+        assert_eq!(
+            wait_exit_code(&response(&["exited"]), WaitMode::UntilStarted),
+            1
+        );
+    }
+
+    #[test]
+    fn read_brief_file_enforces_size_limit_and_reads_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("brief.md");
+        fs::write(&path, "hello brief").expect("write brief");
+        assert_eq!(
+            read_brief_file(path.to_str().unwrap(), 1024).expect("read"),
+            "hello brief"
+        );
+        let err = read_brief_file(path.to_str().unwrap(), 4).unwrap_err();
+        assert!(err.to_string().contains("too large"));
+        let missing = dir.path().join("missing.md");
+        let err = read_brief_file(missing.to_str().unwrap(), 1024).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("failed to inspect delegation brief")
+        );
+    }
+
+    #[test]
+    fn stage_brief_writes_user_only_file_under_pending_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = YvoPaths {
+            root: dir.path().to_path_buf(),
+            config_path: dir.path().join("config.toml"),
+            sessions_db_path: dir.path().join("sessions.sqlite3"),
+            worktrees_root: dir.path().join("worktrees"),
+            control_socket_path: dir.path().join("yvo.sock"),
+            lock_path: dir.path().join("yvo.lock"),
+        };
+        let staged = stage_brief(&paths, "large brief body").expect("stage brief");
+        let staged_path = PathBuf::from(&staged);
+        assert!(staged_path.starts_with(paths.root.join("delegations").join("pending")));
+        assert_eq!(
+            fs::read_to_string(&staged_path).unwrap(),
+            "large brief body"
+        );
+        let mode = fs::metadata(&staged_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn resolve_reset_log_path_reads_configured_logging_path_or_default() {
+        let harness = ResetHarness::new();
+        let default_path = resolve_reset_log_path(&harness.paths);
+        assert_eq!(default_path, harness.paths.root.join("yvo.log"));
+
+        harness.write_config_with_log_path("logs/custom.log");
+        let configured = resolve_reset_log_path(&harness.paths);
+        assert_eq!(configured, harness.paths.root.join("logs/custom.log"));
     }
 }
