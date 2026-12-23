@@ -11,6 +11,15 @@ use crate::model::{Project, ProviderKind, SessionStatus};
 use crate::storage::SessionStore;
 use crate::theme::Theme;
 
+pub(crate) fn test_change_base(upstream_ahead: usize) -> BranchChangeBase {
+    BranchChangeBase {
+        base_label: "main".to_string(),
+        fork_commit: "abc1234".to_string(),
+        upstream_ref: "origin/main".to_string(),
+        upstream_ahead,
+    }
+}
+
 pub(crate) fn test_bindings() -> RuntimeBindings {
     RuntimeBindings::new(
         |action| {
@@ -134,7 +143,7 @@ pub(crate) fn new_test_app(
         diff_cursor: 0,
         diff_selection: None,
         queued_diff_comments: Vec::new(),
-        base_branch_updates: HashMap::new(),
+        change_bases: HashMap::new(),
         theme: Theme::default_dark(),
         tick_count: 0,
         start_time: std::time::Instant::now(),

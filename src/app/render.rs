@@ -785,24 +785,6 @@ impl App {
                     Style::default().fg(self.theme.branch_fg).bg(bg),
                 ));
             }
-            if let Some(session) = self.selected_session()
-                && let Some(update) = self.base_branch_updates.get(&session.id)
-            {
-                let rebase_key = self.bindings.label_for(Action::RebaseCurrentBranch);
-                let commits = if update.commits == 1 {
-                    "1 new commit".to_string()
-                } else {
-                    format!("{} new commits", update.commits)
-                };
-                spans.push(Span::styled(" ╱ ", Style::default().fg(sep_fg).bg(bg)));
-                spans.push(Span::styled(
-                    format!(
-                        "{} has {commits}; press {rebase_key} to rebase",
-                        update.base_ref
-                    ),
-                    Style::default().fg(self.theme.warning_fg).bg(bg),
-                ));
-            }
             let running_terminals = self.running_companion_terminal_count();
             if running_terminals > 0 {
                 spans.push(Span::styled(" ╱ ", Style::default().fg(sep_fg).bg(bg)));
@@ -1155,6 +1137,12 @@ impl App {
                     };
                     let has_pr = self.pr_statuses.contains_key(&session.id);
                     let swap_pending = self.running_provider_for(session) != session.provider;
+                    let upstream_ahead = self
+                        .change_bases
+                        .get(&session.id)
+                        .map_or(0, |base| base.upstream_ahead);
+                    let upstream_marker =
+                        (upstream_ahead > 0).then(|| format!(" ↑{upstream_ahead}"));
                     let related_count = project_tree_related_badge_count(
                         session,
                         &self.sessions,
@@ -1167,6 +1155,9 @@ impl App {
                     }
                     if swap_pending {
                         trailing_width += display_width(" (↻)");
+                    }
+                    if let Some(marker) = &upstream_marker {
+                        trailing_width += display_width(marker);
                     }
                     if is_orchestrator {
                         trailing_width += display_width(" ORCH");
@@ -1238,6 +1229,16 @@ impl App {
                         spans.push(Span::styled(
                             " ORCH",
                             Style::default().fg(self.theme.related_link_fg),
+                        ));
+                    }
+                    if let Some(marker) = upstream_marker {
+                        spans.push(Span::styled(
+                            marker,
+                            if deleting {
+                                label_style
+                            } else {
+                                Style::default().fg(self.theme.warning_fg)
+                            },
                         ));
                     }
                     if has_pr {
@@ -2347,11 +2348,31 @@ impl App {
         }
 
         let session_id = self.selected_session().map(|session| session.id.as_str());
+        let change_base = self
+            .selected_session()
+            .and_then(|session| self.change_base_for_session(session))
+            .cloned();
+        let changes_title = match &change_base {
+            Some(base) => format!("Changes vs {}", base.base_label),
+            None => "Changes".to_string(),
+        };
         let queued_count = self
             .queued_diff_comments
             .iter()
             .filter(|comment| Some(comment.session_id.as_str()) == session_id)
             .count();
+
+        if let Some(base) = change_base.as_ref().filter(|base| base.upstream_ahead > 0)
+            && area.height >= 7
+        {
+            let banner_height = 4u16;
+            let [banner_area, files_area] = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(banner_height), Constraint::Min(3)])
+                .areas(area);
+            self.render_upstream_base_banner(frame, banner_area, base);
+            area = files_area;
+        }
 
         if queued_count > 0 {
             let comments_height = (queued_count as u16 + 2).clamp(4, area.height / 2).max(4);
@@ -2362,7 +2383,7 @@ impl App {
             let list_rect = self.render_file_list(
                 frame,
                 files_area,
-                "Changes",
+                &changes_title,
                 &self.unstaged_files,
                 RightSection::Unstaged,
                 true,
@@ -2376,7 +2397,7 @@ impl App {
             let list_rect = self.render_file_list(
                 frame,
                 area,
-                "Changes",
+                &changes_title,
                 &self.unstaged_files,
                 RightSection::Unstaged,
                 true,
@@ -2386,6 +2407,31 @@ impl App {
             self.mouse_layout.commit_area = None;
             self.mouse_layout.commit_text_area = None;
         }
+    }
+
+    fn render_upstream_base_banner(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        change_base: &BranchChangeBase,
+    ) {
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+        let rebase_key = self.bindings.label_for(Action::RebaseCurrentBranch);
+        let (first, second) = upstream_base_banner_lines(change_base, &rebase_key);
+        let style = Style::default().fg(self.theme.warning_fg);
+        let lines = vec![
+            Line::from(Span::styled(
+                format!(" {first}"),
+                style.add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(format!(" {second}"), style)),
+        ];
+        Paragraph::new(lines)
+            .style(style)
+            .wrap(Wrap { trim: true })
+            .render(area, frame.buffer_mut());
     }
 
     fn render_pull_request_section(
@@ -9106,6 +9152,26 @@ pub(crate) fn format_line_stats(
     spans
 }
 
+fn upstream_base_banner_lines(
+    change_base: &BranchChangeBase,
+    rebase_key: &str,
+) -> (String, String) {
+    let commits = if change_base.upstream_ahead == 1 {
+        "1 commit".to_string()
+    } else {
+        format!("{} commits", change_base.upstream_ahead)
+    };
+    let action = if rebase_key.is_empty() {
+        "Use the command palette to rebase".to_string()
+    } else {
+        format!("{rebase_key} to rebase")
+    };
+    (
+        format!("↑ {} is {commits} ahead", change_base.upstream_ref),
+        format!("Not shown below · {action}"),
+    )
+}
+
 fn file_list_summary_line(files: &[ChangedFile], theme: &crate::theme::Theme) -> Line<'static> {
     let additions = files.iter().map(|file| file.additions).sum::<usize>();
     let deletions = files.iter().map(|file| file.deletions).sum::<usize>();
@@ -10653,6 +10719,40 @@ mod tests {
         );
         app.rebuild_left_items();
         app
+    }
+
+    #[test]
+    fn render_changes_pane_shows_fork_point_title_and_upstream_banner() {
+        let mut app = overlay_test_app();
+        let session_id = app.sessions[0].id.clone();
+        app.selected_left = app
+            .left_items()
+            .iter()
+            .position(|item| matches!(item, LeftItem::Session(_)))
+            .expect("session row");
+        app.change_bases.insert(
+            session_id.clone(),
+            crate::app::test_support::test_change_base(3),
+        );
+
+        let (first, second) =
+            upstream_base_banner_lines(&crate::app::test_support::test_change_base(3), "Ctrl-r");
+        assert_eq!(first, "↑ origin/main is 3 commits ahead");
+        assert_eq!(second, "Not shown below · Ctrl-r to rebase");
+
+        let rendered = render_rows_for_app(&mut app, 120, 40);
+        assert!(rendered.contains("Changes vs main"), "{rendered}");
+        assert!(rendered.contains("origin/main is 3 commits"), "{rendered}");
+        assert!(rendered.contains("Not shown below"), "{rendered}");
+        assert!(rendered.contains("↑3"), "{rendered}");
+        assert!(!rendered.contains("press Ctrl-r to rebase"), "{rendered}");
+
+        app.change_bases
+            .insert(session_id, crate::app::test_support::test_change_base(0));
+        let rendered = render_rows_for_app(&mut app, 120, 40);
+        assert!(rendered.contains("Changes vs main"), "{rendered}");
+        assert!(!rendered.contains("is 3 commits ahead"), "{rendered}");
+        assert!(!rendered.contains("Not shown below"), "{rendered}");
     }
 
     #[test]
