@@ -136,7 +136,7 @@ Macros that need context you don't currently have are shown dimmed with the reas
 
 `description` is an optional one-line summary shown beside the macro name in the macro bar and editor. It makes a long list scannable; macros without one fall back to a preview of their text.
 
-`surface = "agent"` always sends to the agent, `surface = "terminal"` always sends to a companion terminal, `surface = "both"` sends to whichever pane is active when the macro runs, and `surface = "starting"` creates a new Starting Point agent named after the macro and sends the macro text to it. Set `submit = true` to press Enter after sending so the prompt or command runs immediately; leave it out to inspect or edit the text before submitting.
+`surface = "agent"` always sends to the agent, `surface = "terminal"` always sends to a companion terminal, `surface = "both"` sends to whichever pane is active when the macro runs, and `surface = "starting"` creates a new Starting Point agent named after the macro and sends the macro text to it. Set `submit = true` to press Enter after sending so the prompt or command runs immediately; leave it out to inspect or edit the text before submitting. When a Starting Point macro has `submit = true`, yvo passes the text through the provider's configured `initial_prompt_args` when supported, so the new agent starts with the prompt without racing its terminal startup. Providers without initial-prompt support (including stock OpenCode) wait for the agent's output to settle and then type the text and press Enter.
 
 For `surface = "starting"`, set `ask_name = true` to open the Starting Point name prompt when the macro runs instead of naming the new agent after the macro. The macro only starts after you confirm the name.
 

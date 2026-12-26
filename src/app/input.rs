@@ -59,6 +59,18 @@ pub(crate) fn macro_payload_bytes(text: &str, submit: bool) -> Vec<u8> {
     payload
 }
 
+/// Normalize macro text for delivery as a provider launch argument. Unlike
+/// the PTY payload, launch arguments do not use Alt+Enter translation: the
+/// provider receives the whole prompt as one argument, so real newlines are
+/// preserved. Bare carriage returns and CRLF are normalized to LF.
+pub(crate) fn macro_initial_prompt_text(text: &str) -> Option<String> {
+    let normalized = text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\0', "");
+    (!normalized.is_empty()).then_some(normalized)
+}
+
 fn build_diff_comments_prompt(comments: &[QueuedDiffComment]) -> String {
     let mut out = String::from(
         "Please address the following comments about selected lines from the current diff.\n",
@@ -2017,10 +2029,16 @@ impl App {
         } else {
             macro_name.to_string()
         };
+        let initial_prompt = if entry.submit {
+            macro_initial_prompt_text(&entry.text)
+        } else {
+            None
+        };
         let request = CreateAgentRequest::Starting {
             project,
             custom_name: Some(suggested_name),
             focus_on_ready: focus,
+            initial_prompt,
         };
         let pending = PendingStartingMacro {
             macro_name: macro_name.to_string(),
@@ -8749,6 +8767,72 @@ mod tests {
         app.rebuild_left_items();
         app.selected_left = 1;
         app
+    }
+
+    fn starting_macro_test_app() -> (App, PathBuf) {
+        let mut app = test_app(default_bindings());
+        app.projects[0].id = STARTING_PROJECT_ID.to_string();
+        app.projects[0].name = crate::model::STARTING_PROJECT_NAME.to_string();
+        app.projects[0].path = app.paths.starting_root().to_string_lossy().to_string();
+        let worktree = app.paths.starting_root().join("Plan");
+        std::fs::create_dir_all(&worktree).expect("starting folder");
+        (app, worktree)
+    }
+
+    fn starting_macro_test_session(app: &App, worktree: &std::path::Path) -> AgentSession {
+        let mut session = app.sessions[0].clone();
+        session.id = "starting-plan".to_string();
+        session.project_id = STARTING_PROJECT_ID.to_string();
+        session.project_path = Some(app.projects[0].path.clone());
+        session.provider = ProviderKind::from_str("codex");
+        session.source_branch = String::new();
+        session.branch_name = "Plan".to_string();
+        session.worktree_path = worktree.to_string_lossy().to_string();
+        session.title = Some("Plan".to_string());
+        session.role = crate::model::AgentRole::Orchestrator;
+        session.desired_running = true;
+        session.status = SessionStatus::Active;
+        session
+    }
+
+    fn wait_for_provider_output(app: &App, session_id: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !app
+            .providers
+            .get(session_id)
+            .expect("provider")
+            .has_output()
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            app.providers
+                .get(session_id)
+                .expect("provider")
+                .has_output(),
+            "provider \"{session_id}\" did not produce output"
+        );
+    }
+
+    fn wait_for_provider_settled_output(app: &App, session_id: &str, settle: std::time::Duration) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !app
+            .providers
+            .get(session_id)
+            .expect("provider")
+            .has_settled_output(settle)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            app.providers
+                .get(session_id)
+                .expect("provider")
+                .has_settled_output(settle),
+            "provider \"{session_id}\" output did not settle"
+        );
     }
 
     fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
@@ -18643,36 +18727,8 @@ cyan = "#00ffff"
 
     #[test]
     fn agent_launch_failure_reports_the_starting_macro_error() {
-        let mut app = test_app(default_bindings());
-        app.projects[0].id = STARTING_PROJECT_ID.to_string();
-        app.projects[0].name = crate::model::STARTING_PROJECT_NAME.to_string();
-        app.projects[0].path = app.paths.starting_root().to_string_lossy().to_string();
-        let session = AgentSession {
-            id: "starting-plan".to_string(),
-            project_id: STARTING_PROJECT_ID.to_string(),
-            project_path: Some(app.projects[0].path.clone()),
-            provider: ProviderKind::from_str("codex"),
-            source_branch: String::new(),
-            branch_name: "Plan".to_string(),
-            worktree_path: app
-                .paths
-                .starting_root()
-                .join("Plan")
-                .to_string_lossy()
-                .to_string(),
-            title: Some("Plan".to_string()),
-            role: crate::model::AgentRole::Orchestrator,
-            launch_mode: None,
-            started_providers: Vec::new(),
-            provider_session_ids: Default::default(),
-            desired_running: true,
-            auto_reopen_enabled: true,
-            status: SessionStatus::Active,
-            group_id: None,
-            parent_session_id: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        };
+        let (mut app, worktree) = starting_macro_test_app();
+        let session = starting_macro_test_session(&app, &worktree);
         app.pending_starting_macro = Some(PendingStartingMacro {
             macro_name: "Plan".to_string(),
             payload: b"run the planning skill\r".to_vec(),
@@ -18719,33 +18775,8 @@ cyan = "#00ffff"
 
     #[test]
     fn starting_macro_text_is_sent_after_the_created_agent_is_ready() {
-        let mut app = test_app(default_bindings());
-        app.projects[0].id = STARTING_PROJECT_ID.to_string();
-        app.projects[0].name = crate::model::STARTING_PROJECT_NAME.to_string();
-        app.projects[0].path = app.paths.starting_root().to_string_lossy().to_string();
-        let worktree = app.paths.starting_root().join("Plan");
-        std::fs::create_dir_all(&worktree).expect("starting folder");
-        let session = AgentSession {
-            id: "starting-plan".to_string(),
-            project_id: STARTING_PROJECT_ID.to_string(),
-            project_path: Some(app.projects[0].path.clone()),
-            provider: ProviderKind::from_str("codex"),
-            source_branch: String::new(),
-            branch_name: "Plan".to_string(),
-            worktree_path: worktree.to_string_lossy().to_string(),
-            title: Some("Plan".to_string()),
-            role: crate::model::AgentRole::Orchestrator,
-            launch_mode: None,
-            started_providers: Vec::new(),
-            provider_session_ids: Default::default(),
-            desired_running: true,
-            auto_reopen_enabled: true,
-            status: SessionStatus::Active,
-            group_id: None,
-            parent_session_id: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        };
+        let (mut app, worktree) = starting_macro_test_app();
+        let session = starting_macro_test_session(&app, &worktree);
         let client = PtyClient::spawn(
             "/bin/sh",
             &[
@@ -18758,7 +18789,7 @@ cyan = "#00ffff"
             100,
         )
         .expect("spawn pty");
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        std::thread::sleep(std::time::Duration::from_millis(450));
         app.pending_starting_macro = Some(PendingStartingMacro {
             macro_name: "Plan".to_string(),
             payload: b"run the planning skill\r".to_vec(),
@@ -18824,34 +18855,74 @@ cyan = "#00ffff"
     }
 
     #[test]
+    fn starting_macro_delivered_via_initial_prompt_skips_typed_send() {
+        let (mut app, worktree) = starting_macro_test_app();
+        let session = starting_macro_test_session(&app, &worktree);
+        let client = PtyClient::spawn(
+            "/bin/sh",
+            &["-c".to_string(), "exec sleep 5".to_string()],
+            &worktree,
+            5,
+            80,
+            100,
+        )
+        .expect("spawn pty");
+        app.pending_starting_macro = Some(PendingStartingMacro {
+            macro_name: "Plan".to_string(),
+            payload: b"run the planning skill\r".to_vec(),
+            submit: true,
+            focus_on_ready: false,
+        });
+        app.create_agent_in_flight = true;
+        let request = app.agent_launch_request(
+            session,
+            false,
+            AgentLaunchKind::Create {
+                status_message: "Created starting agent".to_string(),
+                repo_path: app.projects[0].path.clone(),
+                owns_worktree: false,
+                startup_result: None,
+                request_id: None,
+                focus_on_ready: false,
+                handoff_prompt: Some("run the planning skill".to_string()),
+                project_added: false,
+                delegation_id: None,
+            },
+        );
+        app.worker_tx
+            .send(WorkerEvent::AgentLaunchReady(Box::new(
+                crate::app::AgentLaunchReadyData {
+                    request,
+                    client,
+                    previous_provider_session_ids: Default::default(),
+                },
+            )))
+            .expect("send launch ready");
+        app.drain_events();
+
+        assert!(app.pending_starting_macro.is_none());
+        assert!(
+            app.pending_macro_sends.is_empty(),
+            "native initial-prompt delivery must not queue a typed send"
+        );
+        assert_eq!(
+            app.macro_deliveries
+                .get("starting-plan")
+                .expect("delivery indicator")
+                .state,
+            MacroDeliveryState::Sent
+        );
+        assert!(
+            app.status.message().contains("as its initial prompt"),
+            "status should describe launch-arg delivery; got: {}",
+            app.status.message()
+        );
+    }
+
+    #[test]
     fn starting_macro_is_cleared_when_the_new_session_cannot_be_saved() {
-        let mut app = test_app(default_bindings());
-        app.projects[0].id = STARTING_PROJECT_ID.to_string();
-        app.projects[0].name = crate::model::STARTING_PROJECT_NAME.to_string();
-        app.projects[0].path = app.paths.starting_root().to_string_lossy().to_string();
-        let worktree = app.paths.starting_root().join("Plan");
-        std::fs::create_dir_all(&worktree).expect("starting folder");
-        let session = AgentSession {
-            id: "starting-plan".to_string(),
-            project_id: STARTING_PROJECT_ID.to_string(),
-            project_path: Some(app.projects[0].path.clone()),
-            provider: ProviderKind::from_str("codex"),
-            source_branch: String::new(),
-            branch_name: "Plan".to_string(),
-            worktree_path: worktree.to_string_lossy().to_string(),
-            title: Some("Plan".to_string()),
-            role: crate::model::AgentRole::Orchestrator,
-            launch_mode: None,
-            started_providers: Vec::new(),
-            provider_session_ids: Default::default(),
-            desired_running: true,
-            auto_reopen_enabled: true,
-            status: SessionStatus::Active,
-            group_id: None,
-            parent_session_id: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        };
+        let (mut app, worktree) = starting_macro_test_app();
+        let session = starting_macro_test_session(&app, &worktree);
         let client = PtyClient::spawn(
             "/bin/sh",
             &["-c".to_string(), "exec sleep 5".to_string()],
@@ -19168,7 +19239,7 @@ cyan = "#00ffff"
         )
         .expect("spawn pty");
         app.providers.insert(session_id.clone(), client);
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        std::thread::sleep(std::time::Duration::from_millis(450));
 
         let old = std::time::Instant::now() - std::time::Duration::from_secs(11);
         app.pending_macro_sends.push(PendingMacroSend {
@@ -19203,6 +19274,105 @@ cyan = "#00ffff"
             rendered.contains("queued-text"),
             "agent snapshot should contain queued macro text; got: {rendered:?}"
         );
+    }
+
+    #[test]
+    fn pending_macro_waits_for_output_to_settle_before_sending() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.sessions[0].id.clone();
+        let client = PtyClient::spawn(
+            "sh",
+            &[
+                "-c".to_string(),
+                "for i in 1 2 3 4 5; do printf .; sleep 0.1; done; printf ready; stty raw -echo; exec cat -v"
+                    .to_string(),
+            ],
+            std::path::Path::new("."),
+            5,
+            80,
+            100,
+        )
+        .expect("spawn pty");
+        app.providers.insert(session_id.clone(), client);
+        wait_for_provider_output(&app, &session_id);
+
+        let now = std::time::Instant::now();
+        app.pending_macro_sends.push(PendingMacroSend {
+            session_id: session_id.clone(),
+            macro_name: "settled".to_string(),
+            payload: b"settled-macro\r".to_vec(),
+            submit: true,
+            focus_on_ready: false,
+            queued_at: now,
+            ready_at: Some(now),
+        });
+
+        app.flush_pending_macro_sends();
+        assert_eq!(
+            app.pending_macro_sends.len(),
+            1,
+            "must not type while the startup screen is still producing output"
+        );
+
+        wait_for_provider_settled_output(&app, &session_id, std::time::Duration::from_millis(300));
+
+        app.flush_pending_macro_sends();
+        assert!(app.pending_macro_sends.is_empty());
+        assert_eq!(
+            app.macro_deliveries
+                .get(&session_id)
+                .expect("delivery indicator")
+                .state,
+            MacroDeliveryState::Sent
+        );
+
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let snapshot = app.providers.get(&session_id).expect("provider").snapshot();
+        let rendered: String = snapshot
+            .cells
+            .iter()
+            .map(|cell| cell.symbol.as_str())
+            .collect();
+        assert!(
+            rendered.contains("settled-macro"),
+            "macro should reach the agent after output settles; got: {rendered:?}"
+        );
+    }
+
+    #[test]
+    fn pending_macro_fails_when_output_never_settles() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.sessions[0].id.clone();
+        let client = PtyClient::spawn(
+            "sh",
+            &[
+                "-c".to_string(),
+                "while true; do printf x; sleep 0.05; done".to_string(),
+            ],
+            std::path::Path::new("."),
+            5,
+            80,
+            100,
+        )
+        .expect("spawn pty");
+        app.providers.insert(session_id.clone(), client);
+        wait_for_provider_output(&app, &session_id);
+
+        let old = std::time::Instant::now() - std::time::Duration::from_secs(11);
+        app.pending_macro_sends.push(PendingMacroSend {
+            session_id,
+            macro_name: "noisy".to_string(),
+            payload: b"noisy\r".to_vec(),
+            submit: true,
+            focus_on_ready: false,
+            queued_at: old,
+            ready_at: Some(old),
+        });
+
+        app.flush_pending_macro_sends();
+
+        assert!(app.pending_macro_sends.is_empty());
+        assert!(app.status.message().contains("did not become ready"));
     }
 
     #[test]
@@ -19495,6 +19665,54 @@ cyan = "#00ffff"
 
         // Empty input yields empty payload.
         assert!(macro_payload_bytes("", false).is_empty());
+    }
+
+    #[test]
+    fn macro_initial_prompt_preserves_newlines_and_strips_nuls() {
+        use crate::app::input::macro_initial_prompt_text;
+
+        assert_eq!(
+            macro_initial_prompt_text("line one\r\nline two\rline three"),
+            Some("line one\nline two\nline three".to_string())
+        );
+        assert_eq!(macro_initial_prompt_text("a\0b"), Some("ab".to_string()));
+        assert_eq!(macro_initial_prompt_text(""), None);
+        assert_eq!(macro_initial_prompt_text("\0"), None);
+    }
+
+    #[test]
+    fn starting_macro_initial_prompt_is_only_set_for_submit() {
+        for (submit, expected) in [(true, Some("line one\nline two")), (false, None)] {
+            let mut app = test_app(default_bindings());
+            app.projects[0].id = STARTING_PROJECT_ID.to_string();
+            app.projects[0].name = crate::model::STARTING_PROJECT_NAME.to_string();
+            app.projects[0].path = app.paths.starting_root().to_string_lossy().to_string();
+            app.config.macros.entries.insert(
+                "Plan".to_string(),
+                crate::config::MacroEntry {
+                    text: "line one\r\nline two".to_string(),
+                    description: String::new(),
+                    surface: crate::config::MacroSurface::Starting,
+                    submit,
+                    focus_on_launch: None,
+                    ask_name: true,
+                },
+            );
+
+            app.open_macro_bar().expect("open macro bar");
+            app.handle_macro_bar_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+                .expect("run macro");
+
+            match &app.prompt {
+                PromptState::NameNewAgent { request, .. } => match request {
+                    CreateAgentRequest::Starting { initial_prompt, .. } => {
+                        assert_eq!(initial_prompt.as_deref(), expected)
+                    }
+                    other => panic!("expected starting request, got {other:?}"),
+                },
+                other => panic!("expected name prompt, got {other:?}"),
+            }
+        }
     }
 
     #[test]

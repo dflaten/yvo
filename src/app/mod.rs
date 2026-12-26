@@ -2222,6 +2222,10 @@ pub(crate) enum CreateAgentRequest {
         custom_name: Option<String>,
         /// Whether to focus/select the new starting agent when it launches.
         focus_on_ready: bool,
+        /// Optional prompt to deliver through the provider's configured
+        /// `initial_prompt_args` at launch. Set by a `submit = true` Starting
+        /// Point macro so the provider receives it without PTY typing.
+        initial_prompt: Option<String>,
     },
     PullRequest {
         project: Project,
