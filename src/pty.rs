@@ -86,6 +86,9 @@ pub struct PtyClient {
     child: Box<dyn Child + Send + Sync>,
     exited: Arc<AtomicBool>,
     has_output: Arc<AtomicBool>,
+    /// Timestamp of the most recent bytes received from the child. Used to
+    /// distinguish the first visible frame from a settled, input-ready TUI.
+    last_output_at: Arc<Mutex<Option<Instant>>>,
     /// Set by the reader thread or scroll/resize methods when the terminal
     /// state changes. Cleared by `snapshot_into` after rebuilding the buffer.
     dirty: Arc<AtomicBool>,
@@ -180,6 +183,7 @@ impl PtyClient {
         let writer = Arc::new(Mutex::new(writer));
         let exited = Arc::new(AtomicBool::new(false));
         let has_output = Arc::new(AtomicBool::new(false));
+        let last_output_at = Arc::new(Mutex::new(None));
         let dirty = Arc::new(AtomicBool::new(true));
         let received_data = Arc::new(AtomicBool::new(false));
         let scroll_paused = Arc::new(AtomicBool::new(false));
@@ -189,6 +193,7 @@ impl PtyClient {
         let writer_ref = Arc::clone(&writer);
         let exited_ref = Arc::clone(&exited);
         let has_output_ref = Arc::clone(&has_output);
+        let last_output_at_ref = Arc::clone(&last_output_at);
         let dirty_ref = Arc::clone(&dirty);
         let received_data_ref = Arc::clone(&received_data);
         let scroll_paused_ref = Arc::clone(&scroll_paused);
@@ -200,6 +205,7 @@ impl PtyClient {
                 writer_ref,
                 exited_ref,
                 has_output_ref,
+                last_output_at_ref,
                 dirty_ref,
                 received_data_ref,
                 scroll_paused_ref,
@@ -214,6 +220,7 @@ impl PtyClient {
             child,
             exited,
             has_output,
+            last_output_at,
             dirty,
             received_data,
             last_resize_at: Mutex::new(None),
@@ -230,6 +237,7 @@ impl PtyClient {
         writer: Arc<Mutex<Box<dyn Write + Send>>>,
         exited: Arc<AtomicBool>,
         has_output: Arc<AtomicBool>,
+        last_output_at: Arc<Mutex<Option<Instant>>>,
         dirty: Arc<AtomicBool>,
         received_data: Arc<AtomicBool>,
         scroll_paused: Arc<AtomicBool>,
@@ -244,6 +252,9 @@ impl PtyClient {
                 }
                 Ok(n) => {
                     let data = &buf[..n];
+                    if let Ok(mut last_output_at) = last_output_at.lock() {
+                        *last_output_at = Some(Instant::now());
+                    }
 
                     // Fast-path check: if paused, buffer instead of parsing.
                     // The definitive check happens inside the pending_bytes
@@ -503,6 +514,20 @@ impl PtyClient {
     /// Check whether the PTY has received any output from the child process.
     pub fn has_output(&self) -> bool {
         self.has_output.load(Ordering::Acquire)
+    }
+
+    /// Whether the child has rendered visible output and then stopped writing
+    /// for at least `settle`. A single frame is not enough to prove a TUI is
+    /// accepting input; waiting for the screen to settle avoids typing into a
+    /// splash, spinner, or startup screen.
+    pub fn has_settled_output(&self, settle: Duration) -> bool {
+        if !self.has_output() {
+            return false;
+        }
+        let Ok(last_output_at) = self.last_output_at.lock() else {
+            return false;
+        };
+        last_output_at.is_some_and(|at| at.elapsed() >= settle)
     }
 
     /// Returns `true` if the terminal has only minimal output (no scrollback
@@ -1973,6 +1998,63 @@ mod tests {
     fn process_name_returns_a_nonempty_name_for_the_current_process() {
         let name = process_name(std::process::id()).expect("current process name");
         assert!(!name.trim().is_empty());
+    }
+
+    #[test]
+    fn has_settled_output_waits_for_quiet_after_last_output() {
+        let client = PtyClient::spawn(
+            "sh",
+            &[
+                "-c".to_string(),
+                "printf one; read line; printf two; sleep 5".to_string(),
+            ],
+            Path::new("."),
+            10,
+            40,
+            100,
+        )
+        .expect("spawn");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !client.has_output() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(client.has_output(), "expected first visible output");
+        assert!(
+            !client.has_settled_output(Duration::from_millis(150)),
+            "the first output should not be settled immediately"
+        );
+        let first_output_at = client
+            .last_output_at
+            .lock()
+            .unwrap()
+            .expect("first output timestamp");
+
+        thread::sleep(Duration::from_millis(220));
+        assert!(
+            client.has_settled_output(Duration::from_millis(150)),
+            "output should settle once it stops arriving"
+        );
+
+        client.write_bytes(b"\n").expect("write newline");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let last_output_at = *client.last_output_at.lock().unwrap();
+            if last_output_at.is_some_and(|last| last > first_output_at) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "expected new output after sending newline"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            !client.has_settled_output(Duration::from_millis(150)),
+            "new output should reset the settle window"
+        );
+        thread::sleep(Duration::from_millis(220));
+        assert!(client.has_settled_output(Duration::from_millis(150)));
     }
 
     #[test]

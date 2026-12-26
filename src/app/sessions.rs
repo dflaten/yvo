@@ -263,6 +263,7 @@ impl App {
                 project,
                 custom_name: None,
                 focus_on_ready: true,
+                initial_prompt: None,
             });
         }
 
@@ -286,6 +287,7 @@ impl App {
             project,
             custom_name: None,
             focus_on_ready: true,
+            initial_prompt: None,
         })
     }
 

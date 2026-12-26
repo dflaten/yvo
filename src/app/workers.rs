@@ -3,6 +3,7 @@ use anyhow::{Context, bail};
 
 const MACRO_AGENT_READY_TIMEOUT: Duration = Duration::from_secs(10);
 const MACRO_AGENT_LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
+const MACRO_AGENT_OUTPUT_SETTLE: Duration = Duration::from_millis(300);
 const MACRO_DELIVERY_BADGE_TTL: Duration = Duration::from_secs(3);
 
 enum PendingMacroOutcome {
@@ -1939,7 +1940,8 @@ impl App {
                 self.reload_changed_files_quiet();
             }
 
-            if initial_prompt_args_for_request(&request).is_none()
+            let initial_prompt_args = initial_prompt_args_for_request(&request);
+            if initial_prompt_args.is_none()
                 && let Some(prompt) = handoff_prompt.as_deref()
                 && let Some(provider) = self.providers.get(&session.id)
             {
@@ -1980,7 +1982,7 @@ impl App {
                     ));
                 }
                 self.complete_split_out(&request_id, response);
-            } else if let Some(err) = startup_error {
+            } else if let Some(err) = startup_error.as_deref() {
                 self.set_error(format!(
                     "Startup command failed for agent \"{}\": {err}. Run read-startup-command-logs for details.",
                     session.branch_name
@@ -1990,7 +1992,28 @@ impl App {
                 self.pump_delegation_queue();
             }
             if session.is_starting() {
-                self.queue_starting_macro_for_session(&session);
+                let delivered_via_initial_prompt =
+                    handoff_prompt.is_some() && initial_prompt_args.is_some();
+                if delivered_via_initial_prompt {
+                    if let Some(pending) = self.pending_starting_macro.take() {
+                        self.record_macro_delivery(
+                            &session.id,
+                            None,
+                            SessionSurface::Agent,
+                            MacroDeliveryState::Sent,
+                        );
+                        if startup_error.is_none() {
+                            let mut message = format!(
+                                "Sent macro \"{}\" to agent \"{}\" as its initial prompt.",
+                                pending.macro_name, session.branch_name
+                            );
+                            message.push_str(&self.macro_view_hint(SessionSurface::Agent));
+                            self.set_info(message);
+                        }
+                    }
+                } else {
+                    self.queue_starting_macro_for_session(&session);
+                }
             }
             return;
         }
@@ -2119,7 +2142,7 @@ impl App {
                 "the agent exited before the macro could be sent".to_string(),
             );
         }
-        if provider.has_output() {
+        if provider.has_settled_output(MACRO_AGENT_OUTPUT_SETTLE) {
             PendingMacroOutcome::Send
         } else if ready_at.elapsed() >= MACRO_AGENT_READY_TIMEOUT {
             PendingMacroOutcome::Fail(
@@ -3570,6 +3593,10 @@ pub(crate) fn run_create_agent_job(
         CreateAgentRequest::Starting { focus_on_ready, .. } => *focus_on_ready,
         _ => true,
     };
+    let starting_initial_prompt = match &request {
+        CreateAgentRequest::Starting { initial_prompt, .. } => initial_prompt.clone(),
+        _ => None,
+    };
     let source_pr = match &request {
         CreateAgentRequest::PullRequest {
             host,
@@ -4331,6 +4358,14 @@ pub(crate) fn run_create_agent_job(
     }
     let handoff_prompt = if role.is_orchestrator() && !project.is_starting() {
         Some(super::control::orchestrator_contract_prompt())
+    } else if project.is_starting() {
+        // A Starting Point macro that asked to submit can be delivered through
+        // the provider's native initial-prompt flag. Leave handoff_prompt
+        // unset when the provider does not support that path so the pending
+        // macro falls back to readiness-gated PTY typing instead of the
+        // generic handoff-prompt typer.
+        starting_initial_prompt
+            .filter(|prompt| provider_cfg.initial_prompt_args_for(prompt).is_some())
     } else {
         None
     };
@@ -4772,9 +4807,9 @@ fn initial_prompt_args_for_request(request: &AgentLaunchRequest) -> Option<Vec<S
     else {
         return None;
     };
-    request
-        .provider_config
-        .initial_prompt_args_for(&one_line_prompt(prompt))
+    // Launch args are not typed into a terminal, so preserve newlines in the
+    // prompt instead of flattening it to one line.
+    request.provider_config.initial_prompt_args_for(prompt)
 }
 
 fn launch_args_for_request(request: &AgentLaunchRequest) -> Vec<String> {
@@ -6372,6 +6407,16 @@ mod tests {
         }
     }
 
+    fn receive_launch_ready(rx: &mpsc::Receiver<WorkerEvent>) -> AgentLaunchReadyData {
+        loop {
+            match rx.recv().expect("worker event") {
+                WorkerEvent::AgentLaunchReady(data) => return *data,
+                WorkerEvent::CreateAgentProgress(_) => {}
+                _ => panic!("expected agent launch ready event"),
+            }
+        }
+    }
+
     #[test]
     fn split_out_prepare_registers_an_unregistered_repo() {
         let tmp = tempdir().expect("tempdir");
@@ -6896,6 +6941,7 @@ mod tests {
                 project,
                 custom_name: Some("Notes".to_string()),
                 focus_on_ready: true,
+                initial_prompt: None,
             },
             paths.clone(),
             config,
@@ -6956,6 +7002,7 @@ mod tests {
                 project,
                 custom_name: Some("missing-provider".to_string()),
                 focus_on_ready: true,
+                initial_prompt: None,
             },
             paths.clone(),
             config,
@@ -7006,6 +7053,7 @@ mod tests {
                 project,
                 custom_name: Some("add-address-field".to_string()),
                 focus_on_ready: true,
+                initial_prompt: None,
             },
             paths,
             config,
@@ -7077,6 +7125,77 @@ mod tests {
                 }
                 WorkerEvent::CreateAgentProgress(_) => {}
                 _ => panic!("expected agent launch ready event"),
+            }
+        }
+    }
+
+    #[test]
+    fn starting_create_job_macro_prompt_delivery_follows_provider_initial_prompt_support() {
+        for (provider_name, initial_prompt, expected_launch_prompt) in [
+            (
+                "codex",
+                Some("line one\nline two"),
+                Some("line one\nline two"),
+            ),
+            ("opencode", Some("run the planning skill"), None),
+            ("codex", None, None),
+        ] {
+            let tmp = tempdir().expect("tempdir");
+            let paths = test_paths(tmp.path());
+            let mut project = test_project(tmp.path());
+            project.id = STARTING_PROJECT_ID.to_string();
+            project.name = STARTING_PROJECT_NAME.to_string();
+            project.path = paths.starting_root().to_string_lossy().to_string();
+            project.default_provider = ProviderKind::from_str(provider_name);
+            let mut config = Config::default();
+            config
+                .providers
+                .commands
+                .get_mut(provider_name)
+                .expect("provider")
+                .command = "true".to_string();
+            let (worker_tx, worker_rx) = mpsc::channel();
+
+            run_create_agent_job(
+                CreateAgentRequest::Starting {
+                    project,
+                    custom_name: Some("Plan".to_string()),
+                    focus_on_ready: true,
+                    initial_prompt: initial_prompt.map(str::to_string),
+                },
+                paths,
+                config,
+                Vec::new(),
+                worker_tx,
+                (80, 24),
+                crate::model::AgentRole::Orchestrator,
+            );
+
+            let data = receive_launch_ready(&worker_rx);
+            let AgentLaunchKind::Create { handoff_prompt, .. } = &data.request.kind else {
+                panic!("expected create launch");
+            };
+            assert_eq!(
+                handoff_prompt.as_deref(),
+                expected_launch_prompt,
+                "provider {provider_name} initial_prompt={initial_prompt:?}"
+            );
+            match expected_launch_prompt {
+                Some(prompt) => {
+                    assert_eq!(
+                        launch_args_for_request(&data.request),
+                        [prompt],
+                        "provider initial_prompt_args should carry the macro prompt"
+                    );
+                    assert!(initial_prompt_args_for_request(&data.request).is_some());
+                }
+                None => {
+                    assert!(
+                        launch_args_for_request(&data.request).is_empty(),
+                        "provider {provider_name} must not receive an initial prompt"
+                    );
+                    assert!(initial_prompt_args_for_request(&data.request).is_none());
+                }
             }
         }
     }
@@ -8073,8 +8192,9 @@ JSON"#,
                 "--agent",
                 "build",
                 "--prompt",
-                "You are the orchestrator. Do not edit.",
-            ]
+                "You are the orchestrator.\nDo not edit.",
+            ],
+            "launch args preserve prompt newlines because they are not typed into a PTY"
         );
     }
 
